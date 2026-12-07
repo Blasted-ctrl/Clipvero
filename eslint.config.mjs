@@ -16,5 +16,6 @@ export default defineConfig([
     "playwright-report/**",
     "test-results/**",
     "packages/desktop/dist/**",
+    "packages/desktop/out/**",
   ]),
 ]);

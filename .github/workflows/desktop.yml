@@ -1,0 +1,59 @@
+name: Desktop app
+# Builds the Windows installer for the tutorial auto-editor, checks that the
+# installed build auto-edits and exports a video, and keeps the newest
+# installer on the "Desktop app (latest)" release.
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - "packages/desktop/**"
+      - "packages/video-engine/**"
+      - "src/server/auto-edit/**"
+      - "public/sfx/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the installer
+        run: pnpm --filter @clipvero/desktop dist
+      - name: Check the installed build edits and exports a video
+        shell: bash
+        run: |
+          export FFMPEG_PATH="$(node -p "require('ffmpeg-static')")"
+          export FFPROBE_PATH="$(node -p "require('ffprobe-static').path")"
+          export SMOKE_EXECUTABLE="$PWD/packages/desktop/out/release/win-unpacked/Clipvero Auto Editor.exe"
+          cd packages/desktop && node ../../node_modules/tsx/dist/cli.mjs smoke.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clipvero-Auto-Editor-Windows
+          path: packages/desktop/out/release/*.exe
+          if-no-files-found: error
+      - name: Publish to the "Desktop app (latest)" release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view desktop-latest >/dev/null 2>&1 || \
+            gh release create desktop-latest --prerelease --title "Desktop app (latest)" \
+              --notes "Newest Windows installer for the Clipvero tutorial auto-editor. Built by the Desktop app workflow."
+          gh release upload desktop-latest packages/desktop/out/release/*.exe --clobber
+          gh release edit desktop-latest \
+            --notes "Newest Windows installer for the Clipvero tutorial auto-editor, built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Windows may warn that the app is unrecognized because it is not code-signed: choose More info, then Run anyway."

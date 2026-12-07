@@ -9,7 +9,6 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, resolve } from "node:path";
-import { bundle } from "@remotion/bundler";
 import {
   openBrowser,
   renderMedia,
@@ -88,13 +87,13 @@ export async function fileServer(files: Record<string, string>) {
 
 /** The files a tutorial render may read: the recording, sounds, screenshots. */
 export function mediaFiles(
-  root: string,
+  sfxDir: string,
   source: string,
   images: Record<string, string> = {},
 ) {
   const files: Record<string, string> = { source: resolve(source) };
   for (const [key, path] of Object.entries(sfxMedia)) {
-    const file = resolve(root, `public${path}`);
+    const file = resolve(sfxDir, path.replace(/^\/sfx\//, ""));
     if (existsSync(file)) files[key] = file;
   }
   for (const [key, path] of Object.entries(images)) files[key] = resolve(path);
@@ -126,24 +125,49 @@ export type RenderOptions = {
   stillFrame?: number;
   /** Repository root, for the composition entry and the sound pack. */
   root?: string;
+  /** Packaged apps: a prebuilt composition bundle, so no bundling at runtime. */
+  serveUrl?: string;
+  /** Packaged apps: where the sound pack lives (default root/public/sfx). */
+  sfxDir?: string;
+  /** Packaged apps: a bundled Chrome Headless Shell. */
+  browserExecutable?: string;
+  /** Packaged apps: the Remotion compositor outside app.asar. */
+  binariesDirectory?: string;
 };
+
+/** Bundles the composition entry; only used where no prebuilt bundle exists. */
+export async function bundleComposition(root: string, outDir: string) {
+  const { bundle } = await import("@remotion/bundler");
+  return bundle({
+    entryPoint: resolve(root, "packages/video-engine/src/root.tsx"),
+    outDir,
+    publicDir: null,
+  });
+}
 
 export async function renderTutorial(options: RenderOptions) {
   const plan = editPlanSchema.parse(options.plan);
   const root = options.root ?? process.cwd();
-  const files = mediaFiles(root, options.source, options.images);
+  const files = mediaFiles(
+    options.sfxDir ?? resolve(root, "public/sfx"),
+    options.source,
+    options.images,
+  );
+  const binariesDirectory = options.binariesDirectory ?? null;
   const server = await fileServer(files);
   const browser = await openBrowser("chrome", {
     browserExecutable:
-      process.env.REMOTION_BROWSER_EXECUTABLE?.trim() || undefined,
+      options.browserExecutable ??
+      (process.env.REMOTION_BROWSER_EXECUTABLE?.trim() || undefined),
     chromiumOptions: { gl: "angle" },
   });
   try {
-    const serveUrl = await bundle({
-      entryPoint: resolve(root, "packages/video-engine/src/root.tsx"),
-      outDir: resolve(root, `.render/tutorial-bundle-${process.pid}`),
-      publicDir: null,
-    });
+    const serveUrl =
+      options.serveUrl ??
+      (await bundleComposition(
+        root,
+        resolve(root, `.render/tutorial-bundle-${process.pid}`),
+      ));
     const media = mediaMap(files, server.url);
     const inputProps = { plan, source: server.url("source"), media };
     const composition = await selectComposition({
@@ -151,6 +175,7 @@ export async function renderTutorial(options: RenderOptions) {
       id: "TutorialEdit",
       inputProps,
       puppeteerInstance: browser,
+      binariesDirectory,
     });
     if (options.stillFrame !== undefined) {
       await renderStill({
@@ -160,6 +185,7 @@ export async function renderTutorial(options: RenderOptions) {
         frame: options.stillFrame,
         output: options.output,
         puppeteerInstance: browser,
+        binariesDirectory,
       });
       return null;
     }
@@ -172,6 +198,7 @@ export async function renderTutorial(options: RenderOptions) {
       enforceAudioTrack: true,
       outputLocation: options.output,
       puppeteerInstance: browser,
+      binariesDirectory,
       onProgress: ({ progress }) => options.onProgress?.(progress),
     });
     // Check the file that came out, not the one we asked for.

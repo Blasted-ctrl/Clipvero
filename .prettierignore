@@ -15,3 +15,4 @@ packages/shared-types/src/api.d.ts
 test-results
 playwright-report
 packages/desktop/dist
+packages/desktop/out

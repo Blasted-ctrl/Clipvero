@@ -6,6 +6,7 @@
  * process because a test cannot click native dialogs.
  *
  *   pnpm --filter @clipvero/desktop smoke        (needs a display, or xvfb-run)
+ *   SMOKE_EXECUTABLE=out/release/linux-unpacked/clipvero-auto-editor tsx smoke.ts
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, existsSync } from "node:fs";
@@ -19,6 +20,11 @@ const output = join(dir, "lesson.edited.mp4");
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
 const talking = "between(t,0,8)+between(t,12,22)+between(t,30,38)";
 const typing = "between(t,0,8)+between(t,22,28)+between(t,30,38)";
+// FFmpeg builds without fontconfig (Windows) need an explicit font file.
+const font =
+  process.platform === "win32"
+    ? ":fontfile='C\\:/Windows/Fonts/arial.ttf'"
+    : "";
 execFileSync(ffmpeg, [
   "-v",
   "error",
@@ -32,7 +38,7 @@ execFileSync(ffmpeg, [
   "-i",
   `aevalsrc='if(${talking}, 0.3*sin(2*PI*220*t)*(0.6+0.4*sin(2*PI*3*t)), 0.002*(random(0)-0.5))':s=48000:d=40`,
   "-vf",
-  `drawtext=text='local function dot(a, b)':x=120:y=140:fontsize=36:fontcolor=white,drawtext=text='%{eif\\:floor(t*4)\\:d}':x=200:y=220:fontsize=36:fontcolor=0x9cdcfe:enable='${typing}'`,
+  `drawtext=text='local function dot(a, b)':x=120:y=140:fontsize=36:fontcolor=white${font},drawtext=text='%{eif\\:floor(t*4)\\:d}':x=200:y=220:fontsize=36:fontcolor=0x9cdcfe${font}:enable='${typing}'`,
   "-c:v",
   "libx264",
   "-pix_fmt",
@@ -43,7 +49,16 @@ execFileSync(ffmpeg, [
   recording,
 ]);
 
-const app = await electron.launch({ args: ["."], cwd: import.meta.dirname });
+// SMOKE_EXECUTABLE tests an installed or unpacked build instead of the source.
+const installed = process.env.SMOKE_EXECUTABLE;
+const app = await electron.launch(
+  installed
+    ? {
+        executablePath: installed,
+        args: process.getuid?.() === 0 ? ["--no-sandbox"] : [],
+      }
+    : { args: ["."], cwd: import.meta.dirname },
+);
 await app.evaluate(
   ({ dialog }, files) => {
     dialog.showOpenDialog = async () => ({

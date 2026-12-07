@@ -7,12 +7,14 @@
   "scripts": {
     "build": "tsx build.ts",
     "start": "tsx build.ts && electron .",
-    "smoke": "tsx build.ts && tsx smoke.ts"
+    "smoke": "tsx build.ts && tsx smoke.ts",
+    "dist": "tsx package.ts"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2"
   },
   "dependencies": {
@@ -26,5 +28,6 @@
     "react-dom": "^19.3.1",
     "remotion": "^4.0.535",
     "zod": "^4.6.7"
-  }
+  },
+  "description": "Clipvero tutorial auto-editor desktop app"
 }
