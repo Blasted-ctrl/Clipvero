@@ -40,12 +40,10 @@ const desktop = rootRequire("./packages/desktop/package.json") as {
   devDependencies: Record<string, string>;
 };
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-const run = (command: string, args: string[], cwd: string) =>
-  execFileSync(command, args, {
-    cwd,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
+// Only npm.cmd needs a shell on Windows; node runs directly so its
+// arguments are not re-split by cmd.exe.
+const run = (command: string, args: string[], cwd: string, shell = false) =>
+  execFileSync(command, args, { cwd, stdio: "inherit", shell });
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
@@ -87,6 +85,7 @@ run(
   npm,
   ["install", "--omit=dev", "--no-audit", "--no-fund", "--no-package-lock"],
   stage,
+  process.platform === "win32",
 );
 
 console.log("3/5 Downloading Chrome Headless Shell for rendering");
@@ -98,14 +97,12 @@ const browserDir = join(resources, "browser");
 if (process.env.PACKAGE_BROWSER_DIR) {
   cpSync(process.env.PACKAGE_BROWSER_DIR, browserDir, { recursive: true });
 } else {
-  run(
-    process.execPath,
-    [
-      "-e",
-      "require('@remotion/renderer').ensureBrowser().then(s => console.log(s.type))",
-    ],
-    stage,
+  writeFileSync(
+    join(stage, "ensure-browser.cjs"),
+    "require('@remotion/renderer').ensureBrowser().then((s) => console.log(s.type));\n",
   );
+  run(process.execPath, ["ensure-browser.cjs"], stage);
+  rmSync(join(stage, "ensure-browser.cjs"));
   const cache = join(stage, "node_modules/.remotion/chrome-headless-shell");
   cpSync(cache, browserDir, { recursive: true });
 }
