@@ -32,3 +32,47 @@ export async function foundationApi<T>(
   }
   return result as T;
 }
+
+type StudioTimeline = import("@/lib/model").Timeline;
+const timelineKeys = [
+  "schemaVersion",
+  "fps",
+  "aspect",
+  "fontSize",
+  "captionColor",
+  "accentColor",
+  "captionPosition",
+  "musicAssetId",
+  "musicVolume",
+] as const;
+const sceneKeys = [
+  "id",
+  "script",
+  "caption",
+  "durationFrames",
+  "background",
+  "assetId",
+  "narrationId",
+  "sourceVolume",
+  "captions",
+  "mediaStart",
+  "transition",
+  "fit",
+] as const;
+const pick = <T extends object>(value: T, keys: readonly string[]) =>
+  Object.fromEntries(
+    keys.filter((k) => k in value).map((k) => [k, value[k as keyof T]]),
+  );
+
+/**
+ * The PostgreSQL service stores schema version 1 timelines and rejects
+ * unknown fields. The Node studio's timeline has since gained explainer,
+ * conversation and presentation fields that service does not support yet, so
+ * send only the version 1 subset.
+ */
+export function foundationTimeline(timeline: StudioTimeline) {
+  return {
+    ...pick(timeline, timelineKeys),
+    scenes: timeline.scenes.map((scene) => pick(scene, sceneKeys)),
+  };
+}
