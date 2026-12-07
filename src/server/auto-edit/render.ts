@@ -7,8 +7,9 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { extname, resolve } from "node:path";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
 import {
   openBrowser,
   renderMedia,
@@ -22,7 +23,7 @@ import {
   type EditPlan,
 } from "@clipvero/video-engine/auto-edit";
 import { sfxMedia } from "@clipvero/video-engine/sfx";
-import { probeSource } from "./signals";
+import { binary, collect, probeSource } from "./signals";
 
 const MIME: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -189,18 +190,25 @@ export async function renderTutorial(options: RenderOptions) {
       });
       return null;
     }
-    await renderMedia({
+    const common = {
       composition,
       serveUrl,
       inputProps,
-      codec: "h264",
-      colorSpace: "bt709",
-      enforceAudioTrack: true,
-      outputLocation: options.output,
       puppeteerInstance: browser,
       binariesDirectory,
-      onProgress: ({ progress }) => options.onProgress?.(progress),
-    });
+    };
+    if (composition.durationInFrames <= CHUNK_FRAMES) {
+      await renderMedia({
+        ...common,
+        codec: "h264",
+        colorSpace: "bt709",
+        enforceAudioTrack: true,
+        outputLocation: options.output,
+        onProgress: ({ progress }) => options.onProgress?.(progress),
+      });
+    } else {
+      await renderInChunks(common, options);
+    }
     // Check the file that came out, not the one we asked for.
     const info = await probeSource(options.output);
     const expected = outputSize(plan);
@@ -217,5 +225,87 @@ export async function renderTutorial(options: RenderOptions) {
   } finally {
     await browser.close({ silent: true });
     await server.close();
+  }
+}
+
+/** Frames per piece when a long edit is rendered in pieces (5 minutes). */
+const CHUNK_FRAMES = 9000;
+
+type RenderCommon = Omit<
+  Parameters<typeof renderMedia>[0],
+  "codec" | "outputLocation"
+>;
+
+/**
+ * Long edits (a 30-minute tutorial is 60,000 frames) render in 5-minute
+ * pieces, each retried on its own, so one failed frame fetch late in the run
+ * does not throw away an hour of work. Picture pieces are joined without
+ * re-encoding and the sound is rendered once in full, so there are no gaps
+ * or clicks at the joins.
+ */
+async function renderInChunks(common: RenderCommon, options: RenderOptions) {
+  const total = common.composition.durationInFrames;
+  const dir = await mkdtemp(join(tmpdir(), "clipvero-render-"));
+  try {
+    const ranges: [number, number][] = [];
+    for (let from = 0; from < total; from += CHUNK_FRAMES)
+      ranges.push([from, Math.min(total, from + CHUNK_FRAMES) - 1]);
+    const pieces: string[] = [];
+    let done = 0;
+    for (const [i, range] of ranges.entries()) {
+      const out = join(dir, `piece-${i}.mp4`);
+      const frames = range[1] - range[0] + 1;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await renderMedia({
+            ...common,
+            codec: "h264",
+            colorSpace: "bt709",
+            muted: true,
+            frameRange: range,
+            outputLocation: out,
+            onProgress: ({ progress }) =>
+              options.onProgress?.(((done + progress * frames) / total) * 0.97),
+          });
+          break;
+        } catch (error) {
+          if (attempt >= 3) throw error;
+        }
+      }
+      done += frames;
+      pieces.push(out);
+    }
+    const audio = join(dir, "sound.aac");
+    await renderMedia({ ...common, codec: "aac", outputLocation: audio });
+    const list = join(dir, "pieces.txt");
+    await writeFile(
+      list,
+      pieces.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"),
+    );
+    await collect(binary("ffmpeg"), [
+      "-v",
+      "error",
+      "-y",
+      "-f",
+      "concat",
+      "-safe",
+      "0",
+      "-i",
+      list,
+      "-i",
+      audio,
+      "-map",
+      "0:v",
+      "-map",
+      "1:a",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      options.output,
+    ]);
+    options.onProgress?.(1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }

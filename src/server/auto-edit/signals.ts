@@ -60,7 +60,7 @@ export async function probeSource(path: string): Promise<SourceInfo> {
   };
 }
 
-function collect(command: string, args: string[]) {
+export function collect(command: string, args: string[]) {
   return new Promise<Buffer>((resolve, reject) => {
     const child = spawn(command, args, { windowsHide: true });
     const chunks: Buffer[] = [];
