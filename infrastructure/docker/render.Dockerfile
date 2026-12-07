@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium ffmpeg
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages ./packages
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 RUN pnpm install --frozen-lockfile
 COPY src ./src
 COPY scripts ./scripts

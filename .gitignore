@@ -44,3 +44,6 @@ src/references/
 
 # Owner-supplied mascot artwork stays out of the public repository.
 /public/mascots/default.png
+packages/desktop/dist
+packages/desktop/out
+.scratch/

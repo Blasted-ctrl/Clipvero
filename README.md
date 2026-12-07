@@ -37,6 +37,30 @@ The first voice run downloads the model and voice files; later runs reuse cached
 
 An agent can supply its own script and typed `beats` through `clipvero_create_batch`: use `mode: "script"`, `style: "explainer"`, `voice: "free-cute"`, and `aspect: "9:16"`. Join beat texts with blank lines to form `content`. Each beat has a fixed `visual`, an optional shared `panel` ID, and optional display-only `code`. Adjacent beats with the same panel ID and visual type keep their diagram on screen. Optional `presentation` sets `camera` (`wide` or `close`), `mascotSide` (`left` or `right`), and `reaction` (up to 24 characters). These supplied storyboards need neither an OpenAI key nor the local script writer.
 
+## Auto-edit a screen-recorded tutorial (desktop app)
+
+**Install on Windows:** download `Clipvero-Auto-Editor-Setup-….exe` from the [Desktop app (latest)](https://github.com/Blasted-ctrl/Clipvero/releases/tag/desktop-latest) release and run it. It needs no Node, pnpm or FFmpeg. The installer is not code-signed yet, so Windows SmartScreen may say it "protected your PC": choose **More info**, then **Run anyway**. Every push that changes the app rebuilds the installer on a Windows runner (`.github/workflows/desktop.yml`), checks that the installed build edits and exports a video, and replaces the file on that release. `pnpm --filter @clipvero/desktop dist` builds an installer for the current operating system locally.
+
+From source, run `pnpm desktop` (Windows, macOS or Linux, Node 24). Choose a raw screen recording, pick **Minimal**, **Standard** or **Punchy**, optionally type what the video teaches (for example "Dot product"), a target length, and an intro plug for your game with screenshots, then press **Auto edit**. The app:
+
+- cuts stretches with no speech and no change on screen;
+- zooms toward the part of the screen that changes while you talk and type;
+- speeds up silent typing (3× in Minimal) and drops it first when you set a target length; speech is never cut to reach a target, and the app says so when speech alone is longer;
+- covers the screen with a concept animation while you talk over an idle screen, keeping your voice. "Dot product" topics get an original NPC view-cone animation with live `LookVector:Dot()` values; other topics get a title card.
+
+Preview plays the same composition the export renders. Pause anywhere and press **Add animation here** to describe an animation for that moment, or use **Animate**, **Show screen** and **Cut** on each clip. **Export MP4** renders H.264/AAC at the recording's aspect ratio, 1080 lines high, and checks the result. The installed app ships its own Chrome Headless Shell; running from source, the first export may download it.
+
+The same engine runs without the window:
+
+```bash
+pnpm autoedit lesson.mp4 --style minimal --topic "dot product" --target 150
+pnpm autoedit lesson.mp4 --marker "125+8:Dot product in an NPC's view cone" --intro-title "My Game" --intro-image shot.png
+pnpm autoedit lesson.mp4 --plan-only   # writes lesson.edited.plan.json to review or edit
+pnpm autoedit lesson.mp4 --plan lesson.edited.plan.json
+```
+
+`--target` is in seconds for the command line. `pnpm --filter @clipvero/desktop smoke` drives the real window end to end on a synthetic recording (needs a display, or `xvfb-run` on Linux).
+
 ## Fill in your .env
 
 ### 1. Generate the application secrets
