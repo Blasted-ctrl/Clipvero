@@ -433,16 +433,14 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     if (run.label === "work") {
       if (length < MIN_WORK) continue;
       const keep = Math.min(length, style.maxWork * style.workSpeed);
-      clips.push({
-        from: round(run.from),
-        to: round(run.from + keep),
-        speed: style.workSpeed,
-        reason: "work",
-        visual: {
-          type: "screen",
-          zoom: screenZoom(signals, run, style, shots),
-        },
-      });
+      clips.push(
+        ...screenClips(signals, style, shots, {
+          from: run.from,
+          to: run.from + keep,
+          speed: style.workSpeed,
+          reason: "work",
+        }),
+      );
       continue;
     }
     if (run.label === "idle-talk" && autoAnimations) {
@@ -460,13 +458,14 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
       });
       continue;
     }
-    clips.push({
-      from: round(run.from),
-      to: round(run.to),
-      speed: 1,
-      reason: "talking",
-      visual: { type: "screen", zoom: screenZoom(signals, run, style, shots) },
-    });
+    clips.push(
+      ...screenClips(signals, style, shots, {
+        from: run.from,
+        to: run.to,
+        speed: 1,
+        reason: "talking",
+      }),
+    );
   }
 
   const withMarkers = removeSpans(
@@ -491,16 +490,61 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     : editPlanSchema.parse(plan);
 }
 
-/** The zoom for a stretch of screen: the zoom of the shot it sits in. */
-function screenZoom(
+/** Shortest stretch (seconds) that gets a zoom of its own. */
+const MIN_SHOT = 4;
+
+/**
+ * Screen clips for a stretch, split where the shot changes so each part
+ * takes the zoom of its own shot: a long talking stretch can move from the
+ * script to a playtest to a whiteboard, and one zoom cannot fit them all.
+ * Neighbouring parts that end up with the same zoom are joined again.
+ */
+function screenClips(
   signals: Signals,
-  run: Run,
   style: Style,
   shots: number[],
+  span: { from: number; to: number; speed: number; reason: Clip["reason"] },
+): Clip[] {
+  // Parts shorter than a few seconds keep the zoom they sit next to: a
+  // camera that moves every second or two is tiring to watch.
+  const cuts = [span.from];
+  for (const t of shots) {
+    if (t - cuts[cuts.length - 1] >= MIN_SHOT && span.to - t >= MIN_SHOT)
+      cuts.push(t);
+  }
+  cuts.push(span.to);
+  const out: Clip[] = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const zoom = style.zoom
+      ? shotZoom(signals, style, shots, (cuts[i] + cuts[i + 1]) / 2)
+      : null;
+    const last = out[out.length - 1];
+    if (
+      last &&
+      JSON.stringify(last.visual) === JSON.stringify({ type: "screen", zoom })
+    ) {
+      last.to = round(cuts[i + 1]);
+      continue;
+    }
+    out.push({
+      from: round(cuts[i]),
+      to: round(cuts[i + 1]),
+      speed: span.speed,
+      reason: span.reason,
+      visual: { type: "screen", zoom },
+    });
+  }
+  return out;
+}
+
+/** The zoom of the shot that contains time t. */
+function shotZoom(
+  signals: Signals,
+  style: Style,
+  shots: number[],
+  t: number,
 ): Box | null {
-  if (!style.zoom) return null;
-  const mid = (run.from + run.to) / 2;
-  const k = Math.max(0, shots.findIndex((t) => t > mid) - 1);
+  const k = Math.max(0, shots.findIndex((s) => s > t) - 1);
   return zoomBox(
     signals,
     shots[k],

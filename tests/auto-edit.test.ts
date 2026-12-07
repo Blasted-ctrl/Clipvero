@@ -214,3 +214,20 @@ test("output frames map back to source time for 'add animation here'", () => {
   );
   assert.equal(planSeconds(plan), 2 + 5 + 4);
 });
+
+test("a long talking stretch takes a zoom per shot, not one for the whole stretch", () => {
+  const s = signals(60, [[0, 60]], [[0, 60]]);
+  // Typing near the top left for 30 s, a full-screen switch, then typing at
+  // the bottom right.
+  const { boxes, activity, fps } = s.video;
+  for (let i = 30 * fps; i < 60 * fps; i++)
+    boxes[i] = { x: 0.7, y: 0.75, w: 0.05, h: 0.03 };
+  activity[30 * fps] = 0.6;
+  const plan = planEdit(s, { style: "light", autoAnimations: false });
+  const zooms = plan.clips.map((c) =>
+    c.visual.type === "screen" ? c.visual.zoom : null,
+  );
+  assert.equal(plan.clips.length, 2);
+  assert.ok(zooms[0] && zooms[0].x < 0.3, "first shot zooms top left");
+  assert.ok(zooms[1] && zooms[1].x > 0.4, "second shot zooms bottom right");
+});
