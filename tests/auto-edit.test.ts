@@ -231,3 +231,12 @@ test("a long talking stretch takes a zoom per shot, not one for the whole stretc
   assert.ok(zooms[0] && zooms[0].x < 0.3, "first shot zooms top left");
   assert.ok(zooms[1] && zooms[1].x > 0.4, "second shot zooms bottom right");
 });
+
+test("bright shots (playtests, web pages) are not zoomed", () => {
+  const s = signals(30, [[0, 30]], [[0, 30]]);
+  const { fps } = s.video;
+  s.video.luma = Array.from({ length: 30 * fps }, () => 0.15);
+  assert.ok(zoomBox(s, 0, 30, 2), "dark editor is zoomed");
+  s.video.luma = Array.from({ length: 30 * fps }, () => 0.4);
+  assert.equal(zoomBox(s, 0, 30, 2), null);
+});

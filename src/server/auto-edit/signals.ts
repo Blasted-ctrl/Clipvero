@@ -147,6 +147,7 @@ export async function measureScreen(path: string) {
   const size = THUMB_W * THUMB_H;
   const activity: number[] = [];
   const boxes: (Box | null)[] = [];
+  const luma: number[] = [];
   let previous: Buffer | null = null;
   await stream(
     [
@@ -163,6 +164,9 @@ export async function measureScreen(path: string) {
     ],
     size,
     (frame) => {
+      let sum = 0;
+      for (let i = 0; i < size; i++) sum += frame[i];
+      luma.push(Math.round((sum / size / 255) * 1000) / 1000);
       if (!previous) {
         activity.push(0);
         boxes.push(null);
@@ -199,7 +203,7 @@ export async function measureScreen(path: string) {
       previous = Buffer.from(frame);
     },
   );
-  return { fps: VIDEO_FPS, activity, boxes };
+  return { fps: VIDEO_FPS, activity, boxes, luma };
 }
 
 /** Probes and measures a recording; audio and video are read in parallel. */

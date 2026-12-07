@@ -32,9 +32,15 @@ export type Signals = {
   /**
    * Screen change per sampled frame at `fps`: `activity` is the share of
    * pixels that changed since the previous sample, `boxes` the normalized
-   * bounding box of those pixels (null when nothing changed).
+   * bounding box of those pixels (null when nothing changed), and `luma`
+   * the mean brightness of each sample from 0 to 1 (optional).
    */
-  video: { fps: number; activity: number[]; boxes: (Box | null)[] };
+  video: {
+    fps: number;
+    activity: number[];
+    boxes: (Box | null)[];
+    luma?: number[];
+  };
 };
 
 export const styleIds = ["light", "minimal", "standard", "punchy"] as const;
@@ -338,10 +344,14 @@ function runs(labels: Label[]): Run[] {
   return out;
 }
 
+/** Median brightness above which a shot is not zoomed (see zoomBox). */
+const BRIGHT = 0.3;
+
 /**
  * Bounding box of where the screen changed during [from, to), kept at the
  * source aspect ratio, padded, and no smaller than 1/maxZoom of the frame.
- * Returns null when the change is spread over most of the screen.
+ * Returns null when the change is spread over most of the screen, or the
+ * shot is bright (not code).
  */
 export function zoomBox(
   signals: Signals,
@@ -357,6 +367,11 @@ export function zoomBox(
   const sampled = activity.slice(start, end);
   const busy = sampled.filter((a) => a > 0.02).length;
   if (sampled.length && busy / sampled.length > 0.3) return null;
+  // Zoom is for code. A bright shot is a playtest (sky and baseplate), a web
+  // page or a whiteboard: cropping those cuts off what is being shown. This
+  // assumes a dark editor theme, Studio's default.
+  const luma = signals.video.luma?.slice(start, end) ?? [];
+  if (luma.length && percentile(luma, 0.5) > BRIGHT) return null;
   // Aim at small, local changes (typing, the cursor); redraws of most of the
   // screen say nothing about where to look.
   const picked = boxes
