@@ -1,0 +1,194 @@
+/**
+ * Renders a tutorial edit plan with the shared Remotion composition. The raw
+ * recording, the sound pack and intro screenshots are served from a loopback
+ * server with a per-run token, so nothing else on the machine can read them.
+ * Used by the CLI now and by the desktop app's main process next.
+ */
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { extname, resolve } from "node:path";
+import { bundle } from "@remotion/bundler";
+import {
+  openBrowser,
+  renderMedia,
+  renderStill,
+  selectComposition,
+} from "@remotion/renderer";
+import {
+  editPlanSchema,
+  outputSize,
+  planSeconds,
+  type EditPlan,
+} from "@clipvero/video-engine/auto-edit";
+import { sfxMedia } from "@clipvero/video-engine/sfx";
+import { probeSource } from "./signals";
+
+const MIME: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".webm": "video/webm",
+  ".mp3": "audio/mpeg",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+/** Serves exactly the files named in `files`, with byte ranges for video. */
+export async function fileServer(files: Record<string, string>) {
+  const token = randomBytes(24).toString("hex");
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const path = files[decodeURIComponent(url.pathname.slice(1))];
+      if (url.searchParams.get("token") !== token || !path) {
+        res.writeHead(404).end();
+        return;
+      }
+      const info = await stat(path);
+      const match = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+      const start = match ? Number(match[1]) : 0;
+      const end =
+        match && match[2]
+          ? Math.min(Number(match[2]), info.size - 1)
+          : info.size - 1;
+      if (start > end || start >= info.size) {
+        res.writeHead(416).end();
+        return;
+      }
+      res.writeHead(match ? 206 : 200, {
+        "Content-Type":
+          MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+        "Access-Control-Allow-Origin": "*",
+        "Accept-Ranges": "bytes",
+        "Content-Length": end - start + 1,
+        ...(match
+          ? { "Content-Range": `bytes ${start}-${end}/${info.size}` }
+          : {}),
+      });
+      if (req.method === "HEAD") return void res.end();
+      createReadStream(path, { start, end }).pipe(res);
+    } catch {
+      res.writeHead(500).end();
+    }
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Could not start the local media server.");
+  const base = `http://127.0.0.1:${address.port}`;
+  return {
+    url: (key: string) => `${base}/${encodeURIComponent(key)}?token=${token}`,
+    close: () => new Promise<void>((ok) => server.close(() => ok())),
+  };
+}
+
+/** The files a tutorial render may read: the recording, sounds, screenshots. */
+export function mediaFiles(
+  root: string,
+  source: string,
+  images: Record<string, string> = {},
+) {
+  const files: Record<string, string> = { source: resolve(source) };
+  for (const [key, path] of Object.entries(sfxMedia)) {
+    const file = resolve(root, `public${path}`);
+    if (existsSync(file)) files[key] = file;
+  }
+  for (const [key, path] of Object.entries(images)) files[key] = resolve(path);
+  return files;
+}
+
+export function mediaMap(
+  files: Record<string, string>,
+  url: (key: string) => string,
+) {
+  return Object.fromEntries(
+    Object.keys(files)
+      .filter((k) => k !== "source")
+      .map((k) => [
+        k,
+        { src: url(k), kind: files[k].endsWith(".mp3") ? "audio" : "image" },
+      ]),
+  );
+}
+
+export type RenderOptions = {
+  plan: EditPlan;
+  source: string;
+  output: string;
+  /** Intro screenshots: media key -> file path. */
+  images?: Record<string, string>;
+  onProgress?: (progress: number) => void;
+  /** Render a single PNG at this output frame instead of the whole video. */
+  stillFrame?: number;
+  /** Repository root, for the composition entry and the sound pack. */
+  root?: string;
+};
+
+export async function renderTutorial(options: RenderOptions) {
+  const plan = editPlanSchema.parse(options.plan);
+  const root = options.root ?? process.cwd();
+  const files = mediaFiles(root, options.source, options.images);
+  const server = await fileServer(files);
+  const browser = await openBrowser("chrome", {
+    browserExecutable:
+      process.env.REMOTION_BROWSER_EXECUTABLE?.trim() || undefined,
+    chromiumOptions: { gl: "angle" },
+  });
+  try {
+    const serveUrl = await bundle({
+      entryPoint: resolve(root, "packages/video-engine/src/root.tsx"),
+      outDir: resolve(root, `.render/tutorial-bundle-${process.pid}`),
+      publicDir: null,
+    });
+    const media = mediaMap(files, server.url);
+    const inputProps = { plan, source: server.url("source"), media };
+    const composition = await selectComposition({
+      serveUrl,
+      id: "TutorialEdit",
+      inputProps,
+      puppeteerInstance: browser,
+    });
+    if (options.stillFrame !== undefined) {
+      await renderStill({
+        composition,
+        serveUrl,
+        inputProps,
+        frame: options.stillFrame,
+        output: options.output,
+        puppeteerInstance: browser,
+      });
+      return null;
+    }
+    await renderMedia({
+      composition,
+      serveUrl,
+      inputProps,
+      codec: "h264",
+      colorSpace: "bt709",
+      enforceAudioTrack: true,
+      outputLocation: options.output,
+      puppeteerInstance: browser,
+      onProgress: ({ progress }) => options.onProgress?.(progress),
+    });
+    // Check the file that came out, not the one we asked for.
+    const info = await probeSource(options.output);
+    const expected = outputSize(plan);
+    if (
+      info.width !== expected.width ||
+      info.height !== expected.height ||
+      Math.abs(info.duration - planSeconds(plan)) > 0.25 ||
+      !info.hasAudio
+    )
+      throw new Error(
+        `Rendered video failed validation: ${info.width}x${info.height}, ${info.duration.toFixed(2)} s, audio ${info.hasAudio}.`,
+      );
+    return info;
+  } finally {
+    await browser.close({ silent: true });
+    await server.close();
+  }
+}

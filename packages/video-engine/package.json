@@ -6,7 +6,10 @@
   "exports": {
     "./model": "./src/model.ts",
     "./composition": "./src/composition.tsx",
-    "./code-tokens": "./src/code-tokens.ts"
+    "./code-tokens": "./src/code-tokens.ts",
+    "./auto-edit": "./src/auto-edit/index.ts",
+    "./auto-edit/tutorial": "./src/auto-edit/tutorial.tsx",
+    "./sfx": "./src/sfx.ts"
   },
   "dependencies": {
     "@code-hike/lighter": "1.0.3",

@@ -1,0 +1,98 @@
+/**
+ * End-to-end check of the desktop app: makes a 40-second synthetic screen
+ * recording (typing, talking over an idle screen, dead air), drives the real
+ * Electron window with Playwright, auto-edits, adds an animation, exports an
+ * MP4 and validates it with FFprobe. File dialogs are answered in the main
+ * process because a test cannot click native dialogs.
+ *
+ *   pnpm --filter @clipvero/desktop smoke        (needs a display, or xvfb-run)
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _electron as electron } from "@playwright/test";
+
+const dir = mkdtempSync(join(tmpdir(), "clipvero-desktop-"));
+const recording = join(dir, "lesson.mp4");
+const output = join(dir, "lesson.edited.mp4");
+const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
+const talking = "between(t,0,8)+between(t,12,22)+between(t,30,38)";
+const typing = "between(t,0,8)+between(t,22,28)+between(t,30,38)";
+execFileSync(ffmpeg, [
+  "-v",
+  "error",
+  "-y",
+  "-f",
+  "lavfi",
+  "-i",
+  "color=c=0x1e1e1e:s=1280x720:r=30:d=40",
+  "-f",
+  "lavfi",
+  "-i",
+  `aevalsrc='if(${talking}, 0.3*sin(2*PI*220*t)*(0.6+0.4*sin(2*PI*3*t)), 0.002*(random(0)-0.5))':s=48000:d=40`,
+  "-vf",
+  `drawtext=text='local function dot(a, b)':x=120:y=140:fontsize=36:fontcolor=white,drawtext=text='%{eif\\:floor(t*4)\\:d}':x=200:y=220:fontsize=36:fontcolor=0x9cdcfe:enable='${typing}'`,
+  "-c:v",
+  "libx264",
+  "-pix_fmt",
+  "yuv420p",
+  "-c:a",
+  "aac",
+  "-shortest",
+  recording,
+]);
+
+const app = await electron.launch({ args: ["."], cwd: import.meta.dirname });
+await app.evaluate(
+  ({ dialog }, files) => {
+    dialog.showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: [files.recording],
+    });
+    dialog.showSaveDialog = async () => ({
+      canceled: false,
+      filePath: files.output,
+    });
+  },
+  { recording, output },
+);
+const page = await app.firstWindow();
+page.on(
+  "console",
+  (m) => m.type() === "error" && console.log("window:", m.text()),
+);
+await page.getByRole("button", { name: "Choose recording" }).click();
+await page.getByText("lesson.mp4").waitFor();
+await page.getByLabel("What does this video teach?").fill("Dot product");
+await page.getByRole("button", { name: "Auto edit", exact: true }).click();
+await page.getByRole("heading", { name: "Clips" }).waitFor({ timeout: 60_000 });
+console.log("Plan:", await page.locator("main strong").first().textContent());
+await page.screenshot({ path: join(dir, "planned.png") });
+
+await page.getByRole("button", { name: "Add animation here" }).click();
+await page
+  .getByLabel(/what should it show/)
+  .fill("Why the dot product is a cosine");
+await page.getByRole("button", { name: "Add", exact: true }).click();
+await page.getByText("Your animation", { exact: false }).first().waitFor();
+
+await page.getByRole("button", { name: "Export MP4" }).click();
+await page
+  .getByRole("button", { name: "Show in folder" })
+  .waitFor({ timeout: 300_000 });
+await page.screenshot({ path: join(dir, "exported.png") });
+await app.close();
+
+if (!existsSync(output)) throw new Error("No MP4 was written.");
+const probe = execFileSync(process.env.FFPROBE_PATH || "ffprobe", [
+  "-v",
+  "error",
+  "-show_entries",
+  "format=duration:stream=codec_type,width,height",
+  "-of",
+  "json",
+  output,
+]).toString();
+console.log("Exported:", output, probe.replace(/\s+/g, " "));
+console.log("Screenshots in", dir);
