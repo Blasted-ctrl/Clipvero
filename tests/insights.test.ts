@@ -110,6 +110,8 @@ test("metadata checklist explains every point", () => {
   assert.ok(strong.checks.every((c) => c.detail.length > 0));
   assert.ok(containsPhrase("Learn Binary-Search fast", "binary search"));
   assert.ok(!containsPhrase("binarysearch", "binary search"));
+  assert.ok(containsPhrase("Roblox State Machines Explained", "state machine"));
+  assert.ok(containsPhrase("class", "class"));
   assert.ok(!hasChapters("0:05 a\n0:30 b\n1:00 c"));
   assert.ok(!hasChapters("0:00 a\n0:05 b\n1:00 c"));
   assert.ok(hasChapters("0:00 a\n1:00:00 b\n1:02:00 c"));

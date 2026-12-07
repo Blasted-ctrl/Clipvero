@@ -31,7 +31,9 @@ const words = (s: string) =>
     .normalize("NFKD")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
-    .filter(Boolean);
+    .filter(Boolean)
+    // Plurals match singular phrases: "state machines" counts for "state machine".
+    .map((w) => (w.length > 3 && /[^s]s$/.test(w) ? w.slice(0, -1) : w));
 
 /** True when every word of the phrase appears, in order, in the text. */
 export function containsPhrase(text: string, phrase: string) {

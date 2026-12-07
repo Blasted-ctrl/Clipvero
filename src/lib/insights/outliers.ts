@@ -23,25 +23,25 @@ function median(values: number[]) {
 }
 
 /**
- * Score = this video's views per day / the median of the channel's other
- * uploads that were published within a factor of four in age (or all other
- * uploads when fewer than three match). 1.0 is typical, 3.0 is three times
- * the usual. Null when there is nothing to compare with.
+ * Score = this video's views per day / the median views per day of the
+ * channel's ten other uploads closest to it in age (on a log scale). Views
+ * per day fall as a video ages, so comparing against a wide age range would
+ * make every recent upload look like an outlier. 1.0 is typical, 3.0 is three
+ * times the usual. Null when there is nothing to compare with.
  */
-export function outlierScores(videos: VideoStats[], now: number) {
+export function outlierScores(videos: VideoStats[], now: number, peers = 10) {
   const out = new Map<string, number | null>();
+  const age = (v: VideoStats) =>
+    Math.log(Math.max(now - v.publishedAt, 3600_000));
   for (const v of videos) {
-    const age = Math.max(now - v.publishedAt, 3600_000);
-    const others = videos.filter((o) => o.id !== v.id);
-    let peers = others.filter((o) => {
-      const a = Math.max(now - o.publishedAt, 3600_000);
-      return a / age <= 4 && age / a <= 4;
-    });
-    if (peers.length < 3) peers = others;
-    const base = median(peers.map((o) => viewsPerDay(o, now)));
+    const nearest = videos
+      .filter((o) => o.id !== v.id)
+      .sort((a, b) => Math.abs(age(a) - age(v)) - Math.abs(age(b) - age(v)))
+      .slice(0, peers);
+    const base = median(nearest.map((o) => viewsPerDay(o, now)));
     out.set(
       v.id,
-      peers.length && base > 0
+      nearest.length && base > 0
         ? Math.round((viewsPerDay(v, now) / base) * 100) / 100
         : null,
     );
