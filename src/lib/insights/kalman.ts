@@ -9,8 +9,8 @@
  * process noise scale with the elapsed hours (continuous white-noise
  * acceleration model).
  *
- * Forecasts integrate the projected VPH curve forward from the last
- * snapshot, so they are only as good as the measured history. Every output
+ * Forecasts need at least two snapshots (two measured intervals) and
+ * integrate the projected VPH curve forward from the last snapshot, so they are only as good as the measured history. Every output
  * is an estimate with an 80% interval, never a guarantee. The prior comes
  * from the channel's own baseline when one is known.
  */
@@ -105,6 +105,19 @@ export function trackVideo(
   }
   if (!track.length) return null;
   const last = points[points.length - 1];
+  // One interval (publish to the first snapshot) is only an average pace:
+  // its slope can't be identified, so report the average and wait for a
+  // second snapshot before forecasting.
+  if (track.length < 2) {
+    const avg = track[0].observedVph;
+    return {
+      points: track,
+      currentViews: last.views,
+      currentVph: avg,
+      momentum: "steady",
+      forecasts: [],
+    };
+  }
   const nowHours = (last.at - publishedAt) / HOUR;
   // Roll the state from the last interval midpoint to the last snapshot.
   const [xNow, PNow] = predict(x, P, nowHours - t, q);

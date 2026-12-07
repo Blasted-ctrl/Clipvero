@@ -484,7 +484,11 @@ function Forecast({ detail }: { detail: Detail }) {
           <strong>{n(track.currentViews)}</strong>
         </div>
         <div className="stat-card">
-          <span>Estimated views/hour</span>
+          <span>
+            {track.forecasts.length
+              ? "Estimated views/hour"
+              : "Average views/hour"}
+          </span>
           <strong>{n(Math.round(track.currentVph))}</strong>
         </div>
         <div className="stat-card">
@@ -493,26 +497,34 @@ function Forecast({ detail }: { detail: Detail }) {
         </div>
       </div>
       <Sparkline track={track} />
-      <table>
-        <thead>
-          <tr>
-            <th>In</th>
-            <th>Expected total</th>
-            <th>80% range</th>
-          </tr>
-        </thead>
-        <tbody>
-          {track.forecasts.map((f) => (
-            <tr key={f.horizonHours}>
-              <td>{label(f.horizonHours)}</td>
-              <td>{n(f.expectedViews)}</td>
-              <td>
-                {n(f.low)} – {n(f.high)}
-              </td>
+      {!track.forecasts.length && (
+        <p className="notice">
+          One snapshot only gives the average pace since publishing. Refresh
+          again later (or run the poller) to get a trend and a forecast.
+        </p>
+      )}
+      {!!track.forecasts.length && (
+        <table>
+          <thead>
+            <tr>
+              <th>In</th>
+              <th>Expected total</th>
+              <th>80% range</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {track.forecasts.map((f) => (
+              <tr key={f.horizonHours}>
+                <td>{label(f.horizonHours)}</td>
+                <td>{n(f.expectedViews)}</td>
+                <td>
+                  {n(f.low)} – {n(f.high)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

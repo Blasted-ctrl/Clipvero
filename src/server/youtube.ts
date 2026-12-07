@@ -17,6 +17,16 @@ import { writeText } from "./text-router";
 const base = "https://www.googleapis.com/youtube/v3";
 const MAX_UPLOADS = 100;
 
+class YouTubeError extends AppError {
+  constructor(
+    status: number,
+    message: string,
+    public reason: string,
+  ) {
+    super(status, message);
+  }
+}
+
 export function youtubeConfigured() {
   return !!process.env.YOUTUBE_API_KEY;
 }
@@ -60,11 +70,12 @@ async function youtube(path: string, params: Record<string, string>) {
     const code =
       (reason.success && reason.data.error.errors?.[0]?.reason) ||
       String(response.status);
-    throw new AppError(
+    throw new YouTubeError(
       response.status === 403 ? 503 : 502,
       code === "quotaExceeded"
         ? "Today's YouTube API quota is used up. It resets at midnight Pacific time."
         : `YouTube rejected the request (${code.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 60)}). Check that the API key is valid and the YouTube Data API is enabled for it.`,
+      code,
     );
   }
   return body;
@@ -217,14 +228,25 @@ export async function refreshChannel(workspaceId: string, channelId: string) {
   const ids: string[] = [];
   let page: string | undefined;
   do {
-    const list = playlistSchema.parse(
-      await youtube("playlistItems", {
+    let body: unknown;
+    try {
+      body = await youtube("playlistItems", {
         part: "contentDetails",
         playlistId: channel.uploads_playlist,
         maxResults: "50",
         ...(page ? { pageToken: page } : {}),
-      }),
-    );
+      });
+    } catch (error) {
+      // A channel with no public uploads has no uploads playlist yet.
+      if (
+        !page &&
+        error instanceof YouTubeError &&
+        error.reason === "playlistNotFound"
+      )
+        break;
+      throw error;
+    }
+    const list = playlistSchema.parse(body);
     ids.push(...list.items.map((i) => i.contentDetails.videoId));
     page = list.nextPageToken;
   } while (page && ids.length < MAX_UPLOADS);

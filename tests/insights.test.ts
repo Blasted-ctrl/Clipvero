@@ -75,6 +75,14 @@ test("Kalman tracker needs a measurement and ignores bad data", () => {
     { at: 2 * H, views: 95 }, // duplicate time
   ])!;
   assert.ok(t.points.every((p) => p.observedVph >= 0));
+  // A single old snapshot is an average pace, never a runaway trend.
+  const once = trackVideo(0, [{ at: 4000 * H, views: 4_000_000 }], {
+    priorLevel: Math.log1p(50),
+    priorLevelVariance: 2,
+  })!;
+  assert.equal(once.currentVph, 1000);
+  assert.equal(once.momentum, "steady");
+  assert.deepEqual(once.forecasts, []);
   assert.equal(baselineLevel([]), undefined);
   assert.equal(baselineLevel([0, Math.E - 1, 100]), 1);
 });
@@ -234,6 +242,38 @@ test("API errors never leak the key and quota errors are readable", async () => 
       () => yt.addChannel("w", "@someone", "competitor"),
       (e: Error) => /quota/.test(e.message) && !e.message.includes("test-key"),
     );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a channel with no public uploads links with zero videos", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/channels"))
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "UC" + "e".repeat(22),
+              snippet: { title: "New channel" },
+              contentDetails: {
+                relatedPlaylists: { uploads: "UU" + "e".repeat(22) },
+              },
+            },
+          ],
+        }),
+      );
+    return new Response(
+      JSON.stringify({ error: { errors: [{ reason: "playlistNotFound" }] } }),
+      { status: 404 },
+    );
+  }) as typeof fetch;
+  try {
+    const result = await yt.addChannel("w2", "@newchannel", "own");
+    assert.equal(result.videos, 0);
+    assert.equal(yt.insightsOverview("w2").channels[0].videos.length, 0);
   } finally {
     globalThis.fetch = realFetch;
   }
