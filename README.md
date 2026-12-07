@@ -227,6 +227,34 @@ Connections store encrypted tokens; agent tokens store only hashes. Preserve `SE
 
 Publishing shows actual provider processing/completion states and available post IDs/Instagram links. Adapters have contract coverage with explicit fixtures; **no live account connection, AI generation or social post has been verified with your credentials**. Engagement collection is pending: use real platform analytics for the 1 → 3 → 5 → 8 runs. Track failures, time saved and actual views before deciding whether to launch.
 
+## Creator insights for your YouTube channel
+
+**Creator insights** in the studio sidebar links your YouTube channel and tracks competitors with public YouTube data.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com), enable **YouTube Data API v3** and create an API key (restrict it to that API). Put it in `.env` as `YOUTUBE_API_KEY=` and restart.
+2. Open **Creator insights → My channel** and enter your handle (for example `@yourchannel`).
+3. Each **Refresh** stores a view snapshot. To build history automatically, run `pnpm insights:poll 60` (every 60 minutes) beside the studio.
+
+What you get: outlier scores (views per day against the channel's own typical upload of a similar age), a transparent title/description/tags checklist with an optional target search phrase, language-model rewrites re-scored by the same checklist, and a Kalman-filter view forecast with 80% ranges built only from your measured snapshots. Impressions, click-through rate and retention need the YouTube Analytics API with OAuth and are not connected yet. Nothing is changed on YouTube.
+
+### Upload to your YouTube channel
+
+**Creator insights → Upload** sends a video straight to your channel with a title, description, tags, category, visibility, optional schedule, made-for-kids answer and optional thumbnail. Uploads run in the publisher (`pnpm publisher`, or `pnpm pilot`) and resume after a dropped connection.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), use the same project as your API key. Enable **YouTube Data API v3**.
+2. **Google Auth Platform → Branding/Audience:** choose **External**, fill in the app name and your email, and add your own Google account under **Test users**.
+3. **Data access:** add the scopes `.../auth/youtube.upload` and `.../auth/youtube.readonly`.
+4. **Clients → Create client → Web application.** Add the authorized redirect URI `APP_URL/api/youtube/callback`, for example `http://localhost:3000/api/youtube/callback` and your HTTPS tunnel address if you use one.
+5. Put the client ID and secret in `.env` as `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, restart, and press **Connect YouTube**. Pick the Google account that owns your channel.
+6. Put finished videos in the upload folder shown on the page (set `YOUTUBE_UPLOAD_DIR` to choose it), or approve a Clipvero render.
+
+Limits to know:
+
+- **Private until audited.** YouTube locks every video uploaded by an unaudited API project to private. Make it public in YouTube Studio, or apply through the [YouTube API audit form](https://support.google.com/youtube/contact/yt_api_form). Clipvero shows a note when YouTube kept a video private.
+- **Testing mode tokens last seven days.** While the consent screen is in Testing, Google expires the sign-in after a week; reconnect when Clipvero asks.
+- **Quota.** Uploads use YouTube's separate upload bucket (100 per day by default). Custom thumbnails need a phone-verified channel and must be PNG or JPEG under 2 MB.
+- **Draft in your style** writes a title, description and tags from your topic and notes, using your linked channel's best videos as examples. It needs one of the AI writers from this README.
+
 ## Production work still required
 
 The immediate priority is a guided creation-and-publishing run on your own accounts. Before a public SaaS launch, connect private assets, durable video jobs, generation, rendering, review and billing to the same PostgreSQL workspace and credit ledger. Account recovery, permanent data deletion, live social verification/app approvals, measured analytics, monitoring, backups with verified restore and hosting/TLS also remain open. No live AI generation, payment or private bucket has been verified with your credentials.

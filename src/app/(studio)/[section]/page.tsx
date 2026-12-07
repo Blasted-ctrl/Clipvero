@@ -12,6 +12,7 @@ const sections = [
   "review",
   "calendar",
   "analytics",
+  "insights",
   "assets",
   "settings",
   "billing",

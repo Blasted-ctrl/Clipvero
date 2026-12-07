@@ -27,6 +27,7 @@ import {
 import { duration, modes, plans, type Project } from "@/lib/model";
 import { api, useAction, useApp } from "./app-provider";
 import { AutomationPage } from "./automation";
+import { InsightsPage } from "./insights";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { CreateFlow, modeIcons } from "./create-flow";
@@ -55,6 +56,12 @@ export function StudioPage({ section }: { section: string }) {
   if (section === "review") return <Review />;
   if (section === "calendar") return <Calendar />;
   if (section === "analytics") return <Analytics />;
+  if (section === "insights")
+    return (
+      <Suspense fallback={null}>
+        <InsightsPage />
+      </Suspense>
+    );
   if (section === "assets") return <AssetLibrary />;
   if (section === "characters") return <CharacterStudio />;
   if (section === "settings") return <SettingsPage />;

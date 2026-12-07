@@ -7,7 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Plus, Trash2 } from "lucide-react";
-import { foundationApi } from "@/lib/foundation-api";
+import { foundationApi, foundationTimeline } from "@/lib/foundation-api";
 import { scriptTimeline, type Project } from "@/lib/model";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
@@ -41,7 +41,11 @@ export function FoundationProjects({
     [busy, setBusy] = useState(false);
   const intent = useRef<{
     form: string;
-    body: { title: string; timeline: Project["timeline"]; creationKey: string };
+    body: {
+      title: string;
+      timeline: ReturnType<typeof foundationTimeline>;
+      creationKey: string;
+    };
   } | null>(null);
   const { data: draft } = useQuery({
     queryKey: ["foundation", "creation-draft"],
@@ -191,10 +195,12 @@ export function FoundationProjects({
                     form,
                     body: {
                       title: input.title,
-                      timeline: scriptTimeline(
-                        input.script,
-                        input.aspect,
-                        input.duration,
+                      timeline: foundationTimeline(
+                        scriptTimeline(
+                          input.script,
+                          input.aspect,
+                          input.duration,
+                        ),
                       ),
                       creationKey: crypto.randomUUID(),
                     },

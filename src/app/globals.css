@@ -4021,3 +4021,28 @@ code {
   background: var(--bg);
   color-scheme: dark;
 }
+
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.insight-body {
+  padding: 16px 22px 22px;
+}
+.insight-body h3 {
+  margin: 14px 0 6px;
+}
+.insight-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 14px 0;
+}
+.insight-stats .stat-card > strong {
+  font-size: 22px;
+}

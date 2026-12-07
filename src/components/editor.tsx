@@ -33,7 +33,7 @@ import {
   type Timeline,
 } from "@/lib/model";
 import { createEditorStore } from "@/lib/editor-store";
-import { foundationApi } from "@/lib/foundation-api";
+import { foundationApi, foundationTimeline } from "@/lib/foundation-api";
 import {
   VideoComposition,
   type MediaMap,
@@ -208,6 +208,9 @@ function LoadedEditor({
     setSaveError("");
     const request = projectApi<Project>(`projects/${initial.id}`, "PATCH", {
       ...snapshot,
+      ...(foundation
+        ? { timeline: foundationTimeline(snapshot.timeline) }
+        : {}),
       revision: revision.current,
     })
       .then((p) => {
@@ -228,7 +231,7 @@ function LoadedEditor({
       });
     pending.current = request;
     return request;
-  }, [store, initial.id, client, projectApi]);
+  }, [store, initial.id, client, projectApi, foundation]);
   useEffect(() => {
     if (!dirty || saveError) return;
     const timer = setTimeout(() => {

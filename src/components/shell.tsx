@@ -7,6 +7,7 @@ import {
   AudioLines,
   CalendarDays,
   ChartNoAxesCombined,
+  TrendingUp,
   ChevronsLeft,
   ChevronsRight,
   CircleHelp,
@@ -38,6 +39,7 @@ const nav = [
   { href: "/review", label: "Review Queue", icon: ListChecks },
   { href: "/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/analytics", label: "Analytics", icon: ChartNoAxesCombined },
+  { href: "/insights", label: "Creator insights", icon: TrendingUp },
   { href: "/assets", label: "Asset Library", icon: GalleryVerticalEnd },
 ];
 const bottom = [
