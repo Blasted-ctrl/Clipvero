@@ -20,6 +20,7 @@ transaction(() => {
   db.exec(readFileSync(resolve("migrations/003_social.sql"), "utf8"));
   db.exec(readFileSync(resolve("migrations/004_topic_ideas.sql"), "utf8"));
   db.exec(readFileSync(resolve("migrations/005_youtube_insights.sql"), "utf8"));
+  db.exec(readFileSync(resolve("migrations/006_youtube_uploads.sql"), "utf8"));
   // Databases created by pre-release drafts of 003 lack these lease columns.
   for (const [table, column, type] of [
     ["social_connections", "refresh_until", "INTEGER"],

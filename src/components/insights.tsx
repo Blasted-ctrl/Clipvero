@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -14,6 +15,7 @@ import { Button } from "./ui/button";
 import { Empty, PageHeading } from "./common";
 import type { Check as ScoreCheck } from "@/lib/insights/metadata-score";
 import type { Track } from "@/lib/insights/kalman";
+import { categories, type YouTubeUpload } from "@/lib/youtube-upload";
 
 type Video = {
   id: string;
@@ -66,6 +68,7 @@ const sections = [
   { id: "channel", label: "My channel" },
   { id: "video", label: "Score & forecast" },
   { id: "market", label: "Market" },
+  { id: "upload", label: "Upload" },
 ] as const;
 const n = (v: number | null | undefined) =>
   v == null ? "—" : new Intl.NumberFormat().format(v);
@@ -73,8 +76,11 @@ const when = (v: number | null) =>
   v == null ? "never" : new Date(v).toLocaleString();
 
 export function InsightsPage() {
-  const [section, setSection] =
-    useState<(typeof sections)[number]["id"]>("channel");
+  // Returning from Google sign-in lands on the Upload section.
+  const params = useSearchParams();
+  const [section, setSection] = useState<(typeof sections)[number]["id"]>(
+    params.has("youtube") ? "upload" : "channel",
+  );
   const [videoId, setVideoId] = useState<string | null>(null);
   const query = useQuery({
     queryKey: ["insights"],
@@ -108,7 +114,9 @@ export function InsightsPage() {
           ))}
         </div>
       </div>
-      {query.isPending ? (
+      {section === "upload" ? (
+        <UploadPanel />
+      ) : query.isPending ? (
         <p role="status">Loading insights…</p>
       ) : query.error ? (
         <p role="alert">{query.error.message}</p>
@@ -563,5 +571,443 @@ function Sparkline({ track }: { track: Track }) {
         />
       ))}
     </svg>
+  );
+}
+
+type UploadStatus = {
+  configured: boolean;
+  connection: { channelId: string; title: string } | null;
+  uploadDir: string;
+  files: { name: string; bytes: number; modifiedAt: number }[];
+  renders: { projectId: string; title: string; description: string }[];
+  thumbnails: { id: string; name: string }[];
+  uploads: YouTubeUpload[];
+};
+const mb = (b: number) => `${(b / 1024 / 1024).toFixed(b > 1e9 ? 0 : 1)} MB`;
+
+export function UploadPanel() {
+  const client = useQueryClient(),
+    { act, busy } = useAction();
+  const status = useQuery({
+    queryKey: ["youtube-upload"],
+    queryFn: () => api<UploadStatus>("youtube/status"),
+    refetchInterval: (q) =>
+      q.state.data?.uploads.some((u) =>
+        ["queued", "uploading"].includes(u.state),
+      )
+        ? 3000
+        : false,
+  });
+  const [source, setSource] = useState("");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [tags, setTags] = useState("");
+  const [category, setCategory] = useState("28");
+  const [privacy, setPrivacy] = useState<"private" | "unlisted" | "public">(
+    "private",
+  );
+  const [schedule, setSchedule] = useState("");
+  const [kids, setKids] = useState("");
+  const [thumbnail, setThumbnail] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [topic, setTopic] = useState("");
+  const [notes, setNotes] = useState("");
+  const [titleIdeas, setTitleIdeas] = useState<string[]>([]);
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: ["youtube-upload"] });
+  if (status.isPending) return <p role="status">Loading YouTube uploads…</p>;
+  if (status.error) return <p role="alert">{status.error.message}</p>;
+  const data = status.data;
+  const tagList = tags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return (
+    <>
+      <section className="panel settings-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>YouTube channel</h2>
+            <p className="muted">
+              {data.connection
+                ? `Uploading to ${data.connection.title}.`
+                : data.configured
+                  ? "Sign in with the Google account that owns your channel."
+                  : "Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET to .env to enable uploads. The README lists the Google Cloud steps."}
+            </p>
+          </div>
+          {data.connection ? (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await api("youtube/connection", "DELETE");
+                  await refresh();
+                }, "YouTube disconnected.")
+              }
+            >
+              Disconnect
+            </Button>
+          ) : (
+            <Button
+              disabled={busy || !data.configured}
+              onClick={() =>
+                void act(async () => {
+                  const r = await api<{ url: string }>(
+                    "youtube/connect",
+                    "POST",
+                  );
+                  window.location.assign(r.url);
+                })
+              }
+            >
+              Connect YouTube
+            </Button>
+          )}
+        </div>
+        <p className="notice insight-body">
+          Until your Google Cloud project passes YouTube&apos;s API audit,
+          YouTube locks every video uploaded through the API to private. You can
+          make it public yourself in YouTube Studio.
+        </p>
+      </section>
+      {data.connection && (
+        <section className="panel settings-panel">
+          <div className="panel-heading">
+            <h2>New upload</h2>
+          </div>
+          <form
+            className="insight-body"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const [kind, value] = source.split(":", 2);
+              const ok = await act(
+                () =>
+                  api("youtube/uploads", "POST", {
+                    source:
+                      kind === "render"
+                        ? { kind, projectId: value }
+                        : { kind: "file", name: value },
+                    title,
+                    description,
+                    tags: tagList,
+                    categoryId: category,
+                    privacy,
+                    publishAt: schedule ? new Date(schedule).getTime() : null,
+                    madeForKids: kids === "yes",
+                    thumbnailAssetId: thumbnail || null,
+                    consent: true,
+                  }),
+                "Queued. The publisher uploads it in the background.",
+              );
+              if (ok) {
+                setConsent(false);
+                await refresh();
+              }
+            }}
+          >
+            <div className="form-grid">
+              <label>
+                Video
+                <select
+                  value={source}
+                  required
+                  onChange={(e) => {
+                    setSource(e.target.value);
+                    const render = data.renders.find(
+                      (r) => `render:${r.projectId}` === e.target.value,
+                    );
+                    if (render && !title) setTitle(render.title.slice(0, 100));
+                    if (render && !description)
+                      setDescription(render.description);
+                  }}
+                >
+                  <option value="">Choose a video…</option>
+                  {!!data.files.length && (
+                    <optgroup label="Upload folder">
+                      {data.files.map((f) => (
+                        <option key={f.name} value={`file:${f.name}`}>
+                          {f.name} ({mb(f.bytes)})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {!!data.renders.length && (
+                    <optgroup label="Approved Clipvero renders">
+                      {data.renders.map((r) => (
+                        <option
+                          key={r.projectId}
+                          value={`render:${r.projectId}`}
+                        >
+                          {r.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <small>
+                  Put finished videos in {data.uploadDir} to see them here.
+                </small>
+              </label>
+              <label>
+                Thumbnail{" "}
+                <small>optional, PNG or JPEG from Asset Library</small>
+                <select
+                  value={thumbnail}
+                  onChange={(e) => setThumbnail(e.target.value)}
+                >
+                  <option value="">YouTube picks a frame</option>
+                  {data.thumbnails.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <fieldset style={{ border: 0, padding: 0, margin: "12px 0" }}>
+              <legend className="muted">
+                Draft in your style (uses your linked channel&apos;s best
+                videos)
+              </legend>
+              <div className="form-grid">
+                <label>
+                  What&apos;s the video about?
+                  <input
+                    value={topic}
+                    maxLength={300}
+                    onChange={(e) => setTopic(e.target.value)}
+                    placeholder="Dot product in Luau, with a Roblox example"
+                  />
+                </label>
+                <label>
+                  Notes <small>optional: links, timestamps, your game</small>
+                  <input
+                    value={notes}
+                    maxLength={2000}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </label>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy || topic.trim().length < 3}
+                onClick={async () => {
+                  const r = await act(() =>
+                    api<{
+                      titles: string[];
+                      description: string;
+                      tags: string[];
+                    }>("youtube/draft", "POST", { topic, notes }),
+                  );
+                  if (r) {
+                    setTitleIdeas(r.titles);
+                    setTitle(r.titles[0] ?? title);
+                    setDescription(r.description);
+                    setTags(r.tags.join(", "));
+                  }
+                }}
+              >
+                <Sparkles size={15} /> Draft title and description
+              </Button>
+            </fieldset>
+            <label>
+              Title <small>{title.length}/100</small>
+              <input
+                value={title}
+                required
+                maxLength={100}
+                onChange={(e) => setTitle(e.target.value)}
+                list="title-ideas"
+              />
+              <datalist id="title-ideas">
+                {titleIdeas.map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+            </label>
+            <label>
+              Description
+              <textarea
+                value={description}
+                rows={8}
+                maxLength={5000}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+            <label>
+              Tags <small>comma separated</small>
+              <input value={tags} onChange={(e) => setTags(e.target.value)} />
+            </label>
+            <div className="form-grid">
+              <label>
+                Category
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Visibility
+                <select
+                  value={schedule ? "private" : privacy}
+                  disabled={!!schedule}
+                  onChange={(e) => setPrivacy(e.target.value as typeof privacy)}
+                >
+                  <option value="private">Private</option>
+                  <option value="unlisted">Unlisted</option>
+                  <option value="public">Public</option>
+                </select>
+              </label>
+              <label>
+                Schedule <small>optional, your local time</small>
+                <input
+                  type="datetime-local"
+                  value={schedule}
+                  onChange={(e) => setSchedule(e.target.value)}
+                />
+              </label>
+              <label>
+                Made for kids?
+                <select
+                  value={kids}
+                  required
+                  onChange={(e) => setKids(e.target.value)}
+                >
+                  <option value="">Choose…</option>
+                  <option value="no">No, it&apos;s not made for kids</option>
+                  <option value="yes">Yes, it&apos;s made for kids</option>
+                </select>
+              </label>
+            </div>
+            {schedule && (
+              <p className="muted">
+                Scheduled videos upload as private and YouTube publishes them at
+                that time.
+              </p>
+            )}
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+                required
+              />
+              Upload this video to {data.connection.title} with these details.
+            </label>
+            <Button type="submit" disabled={busy || !consent}>
+              Queue upload
+            </Button>
+          </form>
+        </section>
+      )}
+      {!!data.uploads.length && (
+        <section className="panel">
+          <div className="panel-heading">
+            <h2>Uploads</h2>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Status</th>
+                  <th>Details</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {data.uploads.map((u) => (
+                  <tr key={u.id}>
+                    <td>
+                      {u.title}
+                      <br />
+                      <small className="muted">
+                        {u.sourceName} · {mb(u.bytes)}
+                      </small>
+                    </td>
+                    <td>
+                      {u.state === "uploading" && u.progress != null
+                        ? `Uploading ${Math.round(u.progress * 100)}%`
+                        : u.state === "done"
+                          ? u.publishAt
+                            ? `Scheduled ${new Date(u.publishAt).toLocaleString()}`
+                            : `Uploaded (${u.privacy})`
+                          : u.state === "uncertain"
+                            ? "Check YouTube Studio"
+                            : u.state[0].toUpperCase() + u.state.slice(1)}
+                    </td>
+                    <td>
+                      {u.videoId && (
+                        <a
+                          href={`https://studio.youtube.com/video/${u.videoId}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Open in YouTube Studio
+                        </a>
+                      )}
+                      {u.error && <p className="muted">{u.error}</p>}
+                      {u.note && <p className="muted">{u.note}</p>}
+                    </td>
+                    <td>
+                      {(u.state === "failed" || u.state === "uncertain") && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            if (
+                              u.state === "uncertain" &&
+                              !window.confirm(
+                                "Retry only if the video is NOT in YouTube Studio. Retry now?",
+                              )
+                            )
+                              return;
+                            void act(async () => {
+                              await api(
+                                `youtube/uploads/${u.id}/retry`,
+                                "POST",
+                                {
+                                  confirmedMissing: u.state === "uncertain",
+                                },
+                              );
+                              await refresh();
+                            }, "Queued again.");
+                          }}
+                        >
+                          Retry
+                        </Button>
+                      )}
+                      {u.state === "queued" && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void act(async () => {
+                              await api(`youtube/uploads/${u.id}`, "DELETE");
+                              await refresh();
+                            }, "Cancelled.")
+                          }
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </>
   );
 }

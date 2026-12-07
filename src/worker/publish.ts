@@ -20,6 +20,7 @@ import { tiktokPostSchema } from "../lib/social";
 import { duration } from "../lib/model";
 import { AppError } from "../server/errors";
 import { pilotOwnerEmail } from "../server/auth";
+import { runYouTubeUploads } from "../server/youtube-upload";
 
 type Pending = {
   id: string;
@@ -352,6 +353,7 @@ export async function runPublisher() {
     stopping = true;
   });
   console.log("Clipvero publisher ready. Watching authorized uploads.");
+  const youtube = runYouTubeUploads(() => stopping);
   while (!stopping) {
     try {
       run(
@@ -370,4 +372,5 @@ export async function runPublisher() {
     }
     await setTimeout(1500);
   }
+  await youtube;
 }

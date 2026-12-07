@@ -56,7 +56,12 @@ export function StudioPage({ section }: { section: string }) {
   if (section === "review") return <Review />;
   if (section === "calendar") return <Calendar />;
   if (section === "analytics") return <Analytics />;
-  if (section === "insights") return <InsightsPage />;
+  if (section === "insights")
+    return (
+      <Suspense fallback={null}>
+        <InsightsPage />
+      </Suspense>
+    );
   if (section === "assets") return <AssetLibrary />;
   if (section === "characters") return <CharacterStudio />;
   if (section === "settings") return <SettingsPage />;
