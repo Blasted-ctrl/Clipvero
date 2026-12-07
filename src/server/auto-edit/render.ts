@@ -5,10 +5,9 @@
  * Used by the CLI now and by the desktop app's main process next.
  */
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import {
   openBrowser,
@@ -238,74 +237,77 @@ type RenderCommon = Omit<
 
 /**
  * Long edits (a 30-minute tutorial is 60,000 frames) render in 5-minute
- * pieces, each retried on its own, so one failed frame fetch late in the run
- * does not throw away an hour of work. Picture pieces are joined without
- * re-encoding and the sound is rendered once in full, so there are no gaps
- * or clicks at the joins.
+ * pieces, each retried on its own and kept next to the output until the
+ * whole edit is done, so a failure late in the run loses one piece, not an
+ * hour of work, and running the same plan again picks up where it stopped.
+ * Pieces carry uncompressed sound, which is encoded once at the join, so
+ * there are no gaps or clicks between pieces.
  */
 async function renderInChunks(common: RenderCommon, options: RenderOptions) {
   const total = common.composition.durationInFrames;
-  const dir = await mkdtemp(join(tmpdir(), "clipvero-render-"));
-  try {
-    const ranges: [number, number][] = [];
-    for (let from = 0; from < total; from += CHUNK_FRAMES)
-      ranges.push([from, Math.min(total, from + CHUNK_FRAMES) - 1]);
-    const pieces: string[] = [];
-    let done = 0;
-    for (const [i, range] of ranges.entries()) {
-      const out = join(dir, `piece-${i}.mp4`);
-      const frames = range[1] - range[0] + 1;
+  const dir = `${options.output}.pieces`;
+  await mkdir(dir, { recursive: true });
+  const key = createHash("sha256")
+    .update(JSON.stringify(common.inputProps?.plan ?? null))
+    .digest("hex")
+    .slice(0, 12);
+  const ranges: [number, number][] = [];
+  for (let from = 0; from < total; from += CHUNK_FRAMES)
+    ranges.push([from, Math.min(total, from + CHUNK_FRAMES) - 1]);
+  const pieces: string[] = [];
+  let done = 0;
+  for (const [i, range] of ranges.entries()) {
+    const out = join(dir, `${key}-${i}.mkv`);
+    const frames = range[1] - range[0] + 1;
+    if (!existsSync(out)) {
+      const partial = join(dir, `${key}-${i}.partial.mkv`);
       for (let attempt = 1; ; attempt++) {
         try {
           await renderMedia({
             ...common,
-            codec: "h264",
+            codec: "h264-mkv",
             colorSpace: "bt709",
-            muted: true,
+            enforceAudioTrack: true,
             frameRange: range,
-            outputLocation: out,
+            outputLocation: partial,
             onProgress: ({ progress }) =>
-              options.onProgress?.(((done + progress * frames) / total) * 0.97),
+              options.onProgress?.(((done + progress * frames) / total) * 0.98),
           });
           break;
         } catch (error) {
           if (attempt >= 3) throw error;
         }
       }
-      done += frames;
-      pieces.push(out);
+      await rename(partial, out);
     }
-    const audio = join(dir, "sound.aac");
-    await renderMedia({ ...common, codec: "aac", outputLocation: audio });
-    const list = join(dir, "pieces.txt");
-    await writeFile(
-      list,
-      pieces.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"),
-    );
-    await collect(binary("ffmpeg"), [
-      "-v",
-      "error",
-      "-y",
-      "-f",
-      "concat",
-      "-safe",
-      "0",
-      "-i",
-      list,
-      "-i",
-      audio,
-      "-map",
-      "0:v",
-      "-map",
-      "1:a",
-      "-c",
-      "copy",
-      "-movflags",
-      "+faststart",
-      options.output,
-    ]);
-    options.onProgress?.(1);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+    done += frames;
+    pieces.push(out);
   }
+  const list = join(dir, `${key}.txt`);
+  await writeFile(
+    list,
+    pieces.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"),
+  );
+  await collect(binary("ffmpeg"), [
+    "-v",
+    "error",
+    "-y",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    list,
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-movflags",
+    "+faststart",
+    options.output,
+  ]);
+  await rm(dir, { recursive: true, force: true });
+  options.onProgress?.(1);
 }
