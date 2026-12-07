@@ -47,12 +47,14 @@ type RenderState =
 
 function App() {
   const [recording, setRecording] = useState<Recording | null>(null);
-  const [style, setStyle] = useState<StyleId>("minimal");
+  const [style, setStyle] = useState<StyleId>("light");
   const [target, setTarget] = useState("");
   const [topic, setTopic] = useState("");
   const [introTitle, setIntroTitle] = useState("");
   const [introSubtitle, setIntroSubtitle] = useState("");
+  const [introBadge, setIntroBadge] = useState("NEW GAME · FREE TO PLAY");
   const [images, setImages] = useState<string[]>([]);
+  const [gameplay, setGameplay] = useState<string | null>(null);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [plan, setPlan] = useState<EditPlan | null>(null);
   const [preview, setPreview] = useState<{
@@ -115,11 +117,15 @@ function App() {
             ? {
                 title: introTitle.trim(),
                 subtitle: introSubtitle.trim(),
+                badge: introBadge.trim(),
                 images,
+                video: gameplay,
               }
             : null,
         });
-        setPreview(await api.preview(recording.path, images));
+        setPreview(
+          await api.preview(recording.path, { images, video: gameplay }),
+        );
         setPlan(next);
       },
     );
@@ -204,7 +210,7 @@ function App() {
           style={{ width: "100%" }}
           disabled={Boolean(busy)}
           onClick={() =>
-            run("Opening…", async () => {
+            run("Opening… (several parts are joined first)", async () => {
               const next = await api.pickRecording();
               if (next) {
                 setRecording(next);
@@ -214,7 +220,7 @@ function App() {
             })
           }
         >
-          {recording ? "Choose another recording" : "Choose recording"}
+          {recording ? "Choose other recordings" : "Choose recording(s)"}
         </button>
         {recording ? (
           <p style={{ color: "var(--muted)", margin: "8px 0 0" }}>
@@ -222,6 +228,20 @@ function App() {
             {recording.height}
             {recording.hasAudio ? "" : " · no audio track"}
           </p>
+        ) : null}
+        {recording && recording.parts.length > 1 ? (
+          <ol
+            style={{
+              color: "var(--muted)",
+              fontSize: 12,
+              margin: "4px 0 0",
+              paddingLeft: 18,
+            }}
+          >
+            {recording.parts.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ol>
         ) : null}
 
         <label>Editing style</label>
@@ -269,12 +289,25 @@ function App() {
           onChange={(e) => setIntroTitle(e.target.value)}
         />
         <input
-          aria-label="Intro subtitle"
-          placeholder="Play it free on Roblox"
+          aria-label="Intro tag"
+          placeholder="NEW GAME · FREE TO PLAY"
+          style={{ marginTop: 6 }}
+          value={introBadge}
+          onChange={(e) => setIntroBadge(e.target.value)}
+        />
+        <input
+          aria-label="Intro message"
+          placeholder="If you enjoy what I do, please try my new game. It's free!"
           style={{ marginTop: 6 }}
           value={introSubtitle}
           onChange={(e) => setIntroSubtitle(e.target.value)}
         />
+        <button
+          style={{ marginTop: 6, width: "100%" }}
+          onClick={async () => setGameplay(await api.pickGameplay())}
+        >
+          {gameplay ? "Gameplay clip chosen" : "Add gameplay clip"}
+        </button>
         <button
           style={{ marginTop: 6, width: "100%" }}
           onClick={async () => setImages(await api.pickImages())}
@@ -370,7 +403,12 @@ function App() {
                 onClick={async () => {
                   setError("");
                   try {
-                    if (await api.render(plan, recording!.path, images))
+                    if (
+                      await api.render(plan, recording!.path, {
+                        images,
+                        video: gameplay,
+                      })
+                    )
                       setRender({ status: "rendering", progress: 0 });
                   } catch (e) {
                     setError(String(e));

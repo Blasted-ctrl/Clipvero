@@ -51,6 +51,31 @@ execFileSync(ffmpeg, [
 
 // SMOKE_EXECUTABLE tests an installed or unpacked build instead of the source.
 const installed = process.env.SMOKE_EXECUTABLE;
+// Split it in two, as if recording had been stopped and restarted, so the
+// app has to join the parts.
+const parts = [0, 20].map((start, i) => {
+  const part = join(dir, `lesson-part-${i + 1}.mp4`);
+  execFileSync(ffmpeg, [
+    "-v",
+    "error",
+    "-y",
+    "-ss",
+    String(start),
+    "-t",
+    "20",
+    "-i",
+    recording,
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    part,
+  ]);
+  return part;
+});
+
 const app = await electron.launch(
   installed
     ? {
@@ -63,22 +88,23 @@ await app.evaluate(
   ({ dialog }, files) => {
     dialog.showOpenDialog = async () => ({
       canceled: false,
-      filePaths: [files.recording],
+      filePaths: files.parts,
     });
     dialog.showSaveDialog = async () => ({
       canceled: false,
       filePath: files.output,
     });
   },
-  { recording, output },
+  { parts, output },
 );
 const page = await app.firstWindow();
 page.on(
   "console",
   (m) => m.type() === "error" && console.log("window:", m.text()),
 );
-await page.getByRole("button", { name: "Choose recording" }).click();
-await page.getByText("lesson.mp4").waitFor();
+await page.getByRole("button", { name: "Choose recording(s)" }).click();
+await page.getByText("2 recordings joined").waitFor({ timeout: 60_000 });
+await page.getByRole("radio", { name: /Minimal/ }).click();
 await page.getByLabel("What does this video teach?").fill("Dot product");
 await page.getByRole("button", { name: "Auto edit", exact: true }).click();
 await page.getByRole("heading", { name: "Clips" }).waitFor({ timeout: 60_000 });

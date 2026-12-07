@@ -6,6 +6,7 @@ import {
   planEdit,
   planSeconds,
   sourceTimeAt,
+  workSamples,
   zoomBox,
   type Box,
   type Signals,
@@ -21,6 +22,7 @@ function signals(
   talking: Span[],
   typing: Span[],
   box: Box = { x: 0.1, y: 0.2, w: 0.2, h: 0.1 },
+  level = 0.002,
 ): Signals {
   const hop = 0.05,
     fps = 4;
@@ -37,7 +39,7 @@ function signals(
     video: {
       fps,
       activity: Array.from({ length: duration * fps }, (_, i) =>
-        inside(i / fps, typing) ? 0.002 : 0,
+        inside(i / fps, typing) ? level : 0,
       ),
       boxes: Array.from({ length: duration * fps }, (_, i) =>
         inside(i / fps, typing) ? box : null,
@@ -105,11 +107,17 @@ test("zoom boxes keep the frame's shape and never zoom past the style limit", ()
   assert.equal(box.w, box.h, "equal normalized sides keep 16:9 in pixels");
   assert.ok(box.w >= 1 / 1.6 - 0.001);
   assert.ok(box.x + box.w <= 1 && box.y + box.h <= 1);
-  const wide = signals(10, [[0, 10]], [[0, 10]], { x: 0, y: 0, w: 1, h: 0.9 });
+  const playtest = signals(
+    10,
+    [[0, 10]],
+    [[0, 10]],
+    { x: 0, y: 0, w: 1, h: 0.9 },
+    0.05,
+  );
   assert.equal(
-    zoomBox(wide, 0, 10, 2),
+    zoomBox(playtest, 0, 10, 2),
     null,
-    "full-screen change is not zoomed",
+    "moving game footage is not zoomed",
   );
 });
 
@@ -141,6 +149,35 @@ test("a marker replaces the picture at that moment and splits the clip around it
   // A marker inside a cut keeps that source span.
   const inCut = applyMarkers([], [{ at: 12, description: "Recap" }]);
   assert.deepEqual([inCut[0].from, inCut[0].to], [12, 18]);
+});
+
+test("a blinking caret and mouse moves are not work, typing is", () => {
+  const base = signals(4, [], []);
+  const caret = { x: 0.3, y: 0.3, w: 0.004, h: 0.02 };
+  // Caret blinks in place: same box every sample.
+  base.video.activity = Array(16).fill(0.0001);
+  base.video.boxes = Array(16).fill(caret);
+  assert.equal(
+    workSamples(base).filter(Boolean).length,
+    1,
+    "only the first blink",
+  );
+  // Mouse move: two specks far apart, a sparse box.
+  base.video.boxes = Array.from({ length: 16 }, (_, i) => ({
+    x: 0.1 + i * 0.03,
+    y: 0.2,
+    w: 0.2,
+    h: 0.2,
+  }));
+  assert.equal(workSamples(base).filter(Boolean).length, 0);
+  // Typing: a compact change stepping along a line.
+  base.video.boxes = Array.from({ length: 16 }, (_, i) => ({
+    x: 0.1 + i * 0.012,
+    y: 0.3,
+    w: 0.01,
+    h: 0.012,
+  }));
+  assert.equal(workSamples(base).filter(Boolean).length, 16);
 });
 
 test("output frames map back to source time for 'add animation here'", () => {

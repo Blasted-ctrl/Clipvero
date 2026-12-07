@@ -217,3 +217,116 @@ export async function measureSignals(path: string): Promise<Signals> {
     video,
   };
 }
+
+/**
+ * Joins recordings of one video, in order, into a single file. Parts recorded
+ * with the same settings (the usual case: stopping and restarting OBS) are
+ * joined without re-encoding, so a 30-minute part takes seconds; anything
+ * else is re-encoded to H.264/AAC at the first part's size.
+ */
+export async function joinRecordings(parts: string[], output: string) {
+  if (parts.length < 2)
+    throw new Error("Choose at least two recordings to join.");
+  const describe = async (path: string) => {
+    const out = await collect(binary("ffprobe"), [
+      "-v",
+      "error",
+      "-print_format",
+      "json",
+      "-show_streams",
+      path,
+    ]);
+    const streams = (
+      JSON.parse(out.toString()) as {
+        streams: {
+          codec_type: string;
+          codec_name: string;
+          width?: number;
+          height?: number;
+          r_frame_rate?: string;
+          sample_rate?: string;
+          channels?: number;
+        }[];
+      }
+    ).streams;
+    return JSON.stringify(
+      streams.map((s) => [
+        s.codec_type,
+        s.codec_name,
+        s.width,
+        s.height,
+        s.codec_type === "video" ? s.r_frame_rate : s.sample_rate,
+        s.channels,
+      ]),
+    );
+  };
+  const shapes = await Promise.all(parts.map(describe));
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  if (shapes.every((s) => s === shapes[0])) {
+    const dir = await mkdtemp(join(tmpdir(), "clipvero-join-"));
+    const list = join(dir, "parts.txt");
+    // The concat list format quotes paths with single quotes.
+    await writeFile(
+      list,
+      parts.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"),
+    );
+    try {
+      await collect(binary("ffmpeg"), [
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        list,
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        output,
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  } else {
+    const first = await probeSource(parts[0]);
+    const inputs = parts.flatMap((p) => ["-i", p]);
+    const scaled = parts
+      .map(
+        (_, i) =>
+          `[${i}:v]scale=${first.width}:${first.height}:force_original_aspect_ratio=decrease,pad=${first.width}:${first.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v${i}];[${i}:a]aresample=48000[a${i}]`,
+      )
+      .join(";");
+    const chain = parts.map((_, i) => `[v${i}][a${i}]`).join("");
+    await collect(binary("ffmpeg"), [
+      "-v",
+      "error",
+      "-y",
+      ...inputs,
+      "-filter_complex",
+      `${scaled};${chain}concat=n=${parts.length}:v=1:a=1[v][a]`,
+      "-map",
+      "[v]",
+      "-map",
+      "[a]",
+      "-c:v",
+      "libx264",
+      "-crf",
+      "18",
+      "-preset",
+      "veryfast",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-movflags",
+      "+faststart",
+      output,
+    ]);
+  }
+  return probeSource(output);
+}

@@ -101,6 +101,7 @@ function ScreenClip({
   prevZoom: Box;
 }) {
   const frame = useCurrentFrame();
+  const u = useVideoConfig().height / 1080;
   const target =
     clip.visual.type === "screen" ? (clip.visual.zoom ?? FULL) : FULL;
   const t = interpolate(frame, [0, ZOOM_FRAMES], [0, 1], {
@@ -130,14 +131,14 @@ function ScreenClip({
         <div
           style={{
             position: "absolute",
-            right: 40,
-            top: 36,
-            padding: "8px 18px",
+            right: 40 * u,
+            top: 36 * u,
+            padding: `${8 * u}px ${18 * u}px`,
             borderRadius: 999,
             background: "rgba(10,14,20,0.75)",
             color: "#e8edf3",
             fontFamily: sans,
-            fontSize: 30,
+            fontSize: 30 * u,
             fontWeight: 700,
           }}
         >
@@ -156,7 +157,8 @@ function NoteCard({
   description: string;
 }) {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, height } = useVideoConfig();
+  const u = height / 1080;
   const enter = spring({ frame, fps, config: { damping: 16 } });
   const line = interpolate(frame, [6, 26], [0, 1], {
     extrapolateLeft: "clamp",
@@ -174,7 +176,7 @@ function NoteCard({
       <div
         style={{
           color: "#e8edf3",
-          fontSize: 92,
+          fontSize: 92 * u,
           fontWeight: 700,
           transform: `translateY(${(1 - enter) * 40}px)`,
           opacity: enter,
@@ -195,7 +197,7 @@ function NoteCard({
         <div
           style={{
             color: "#a9b4c4",
-            fontSize: 48,
+            fontSize: 48 * u,
             lineHeight: 1.35,
             opacity: line,
           }}
@@ -244,10 +246,18 @@ function AnimationClip({
   );
 }
 
+/**
+ * The game promo that opens each video. With a gameplay clip: the clip plays
+ * full-bleed with its sound turned low, the screenshot slides in as a framed
+ * card, and the message sits bottom-left. Without one: the screenshots play
+ * full-bleed as a slow slideshow under the message.
+ */
 function IntroCard({ intro, media }: { intro: Intro; media: MediaMap }) {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames, height } = useVideoConfig();
+  const u = height / 1080; // sizes below are designed at 1080 lines
   const enter = spring({ frame, fps, config: { damping: 14 } });
+  const video = intro.video && media[intro.video] ? media[intro.video] : null;
   const images = intro.images.filter((key) => media[key]);
   const per = images.length ? durationInFrames / images.length : 0;
   const index = images.length
@@ -260,9 +270,18 @@ function IntroCard({ intro, media }: { intro: Intro; media: MediaMap }) {
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
+  const card = spring({ frame: frame - 6, fps, config: { damping: 15 } });
   return (
     <AbsoluteFill style={{ background: "#0f141b", opacity: out }}>
-      {index >= 0 ? (
+      {video ? (
+        <AbsoluteFill>
+          <OffthreadVideo
+            src={video.src}
+            volume={0.3}
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        </AbsoluteFill>
+      ) : index >= 0 ? (
         <AbsoluteFill
           style={{
             transform: `scale(${1.05 + (local / per) * 0.08})`,
@@ -277,21 +296,61 @@ function IntroCard({ intro, media }: { intro: Intro; media: MediaMap }) {
           />
         </AbsoluteFill>
       ) : null}
+      {video && index >= 0 ? (
+        <div
+          style={{
+            position: "absolute",
+            right: "6%",
+            top: "12%",
+            width: "38%",
+            aspectRatio: "16 / 9",
+            borderRadius: 18 * u,
+            overflow: "hidden",
+            border: `${6 * u}px solid white`,
+            boxShadow: `0 ${20 * u}px ${60 * u}px rgba(0,0,0,0.45)`,
+            transform: `translateX(${(1 - card) * 120}%) rotate(${2 * card}deg)`,
+          }}
+        >
+          <Img
+            src={media[images[index]].src}
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        </div>
+      ) : null}
       <AbsoluteFill
         style={{
           background:
-            "linear-gradient(0deg, rgba(10,14,20,0.9) 0%, rgba(10,14,20,0.2) 60%)",
+            "linear-gradient(0deg, rgba(10,14,20,0.92) 0%, rgba(10,14,20,0.35) 45%, rgba(10,14,20,0) 70%)",
           justifyContent: "flex-end",
           padding: "0 6% 7%",
           fontFamily: sans,
         }}
       >
+        {intro.badge ? (
+          <div
+            style={{
+              display: "inline-block",
+              alignSelf: "flex-start",
+              background: "#3ddc84",
+              color: "#06121f",
+              fontSize: 30 * u,
+              fontWeight: 800,
+              padding: `${6 * u}px ${16 * u}px`,
+              borderRadius: 999,
+              marginBottom: 14 * u,
+              opacity: enter,
+            }}
+          >
+            {intro.badge}
+          </div>
+        ) : null}
         <div
           style={{
             color: "white",
-            fontSize: 110,
+            fontSize: 96 * u,
             fontWeight: 800,
-            transform: `translateY(${(1 - enter) * 60}px)`,
+            lineHeight: 1.05,
+            transform: `translateY(${(1 - enter) * 60 * u}px)`,
             opacity: enter,
           }}
         >
@@ -300,9 +359,11 @@ function IntroCard({ intro, media }: { intro: Intro; media: MediaMap }) {
         {intro.subtitle ? (
           <div
             style={{
-              color: "#cfd8e3",
-              fontSize: 46,
-              marginTop: 12,
+              color: "#dfe6ee",
+              fontSize: 42 * u,
+              lineHeight: 1.3,
+              maxWidth: "60%",
+              marginTop: 14 * u,
               opacity: enter,
             }}
           >

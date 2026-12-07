@@ -5,7 +5,7 @@
  * Electron). The window can only use files the user picked in a dialog.
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import {
   introSchema,
@@ -14,6 +14,7 @@ import {
   type Signals,
 } from "@clipvero/video-engine/auto-edit";
 import {
+  joinRecordings,
   measureSignals,
   probeSource,
 } from "../../../src/server/auto-edit/signals";
@@ -23,7 +24,7 @@ import {
   mediaMap,
   renderTutorial,
 } from "../../../src/server/auto-edit/render";
-import type { AnalyzeRequest, RenderEvent } from "./api";
+import type { AnalyzeRequest, IntroMedia, RenderEvent } from "./api";
 
 /** The repository root: composition entry and sound pack live there. */
 const ROOT = resolve(__dirname, "../../..");
@@ -64,8 +65,14 @@ function allowed(path: string) {
   return resolve(path);
 }
 
-const imageKeys = (images: string[]) =>
-  Object.fromEntries(images.map((p, i) => [`intro-${i}`, allowed(p)]));
+/** Media keys for the promo intro files, as the composition names them. */
+function introKeys(intro: IntroMedia) {
+  const keys: Record<string, string> = Object.fromEntries(
+    intro.images.map((p, i) => [`intro-${i}`, allowed(p)]),
+  );
+  if (intro.video) keys["intro-video"] = allowed(intro.video);
+  return keys;
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -90,15 +97,49 @@ function createWindow() {
 
 ipcMain.handle("pick-recording", async () => {
   const result = await dialog.showOpenDialog({
-    title: "Choose a screen recording",
+    title: "Choose a recording (or several parts of one video)",
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] }],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  // OBS names files by date and time, so name order is recording order.
+  const parts = result.filePaths
+    .map((p) => resolve(p))
+    .sort((a, b) =>
+      basename(a).localeCompare(basename(b), undefined, { numeric: true }),
+    );
+  parts.forEach((p) => picked.add(p));
+  let path = parts[0];
+  if (parts.length > 1) {
+    const dir = join(app.getPath("userData"), "joined");
+    mkdirSync(dir, { recursive: true });
+    path = join(
+      dir,
+      `${basename(parts[0], extname(parts[0]))}-joined-${parts.length}.mp4`,
+    );
+    await joinRecordings(parts, path);
+    picked.add(path);
+  }
+  const info = await probeSource(path);
+  return {
+    path,
+    name:
+      parts.length > 1 ? `${parts.length} recordings joined` : basename(path),
+    parts: parts.map((p) => basename(p)),
+    ...info,
+  };
+});
+
+ipcMain.handle("pick-gameplay", async () => {
+  const result = await dialog.showOpenDialog({
+    title: "Choose a gameplay clip for the intro",
     properties: ["openFile"],
     filters: [{ name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] }],
   });
   const path = result.filePaths[0];
   if (result.canceled || !path) return null;
   picked.add(resolve(path));
-  const info = await probeSource(path);
-  return { path: resolve(path), name: basename(path), ...info };
+  return resolve(path);
 });
 
 ipcMain.handle("pick-images", async () => {
@@ -117,20 +158,29 @@ ipcMain.handle("analyze", async (_event, request: AnalyzeRequest) => {
   const path = allowed(request.path);
   if (!signalCache.has(path)) signalCache.set(path, measureSignals(path));
   const signals = await signalCache.get(path)!;
-  const keys = Object.keys(imageKeys(request.intro?.images ?? []));
+  const keys = Object.keys(
+    introKeys({
+      images: request.intro?.images ?? [],
+      video: request.intro?.video ?? null,
+    }),
+  );
   return planEdit(signals, {
     style: request.style,
     targetSeconds: request.targetSeconds,
     topic: request.topic,
     markers: request.markers,
     intro: request.intro?.title
-      ? introSchema.parse({ ...request.intro, images: keys })
+      ? introSchema.parse({
+          ...request.intro,
+          images: keys.filter((k) => k !== "intro-video"),
+          video: keys.includes("intro-video") ? "intro-video" : null,
+        })
       : null,
   });
 });
 
-ipcMain.handle("preview", async (_event, path: string, images: string[]) => {
-  const files = mediaFiles(paths.sfxDir, allowed(path), imageKeys(images));
+ipcMain.handle("preview", async (_event, path: string, intro: IntroMedia) => {
+  const files = mediaFiles(paths.sfxDir, allowed(path), introKeys(intro));
   await preview?.close();
   preview = await fileServer(files);
   return { source: preview.url("source"), media: mediaMap(files, preview.url) };
@@ -138,7 +188,7 @@ ipcMain.handle("preview", async (_event, path: string, images: string[]) => {
 
 ipcMain.handle(
   "render",
-  async (event, plan: EditPlan, path: string, images: string[]) => {
+  async (event, plan: EditPlan, path: string, intro: IntroMedia) => {
     if (rendering) throw new Error("A render is already running.");
     const source = allowed(path);
     const save = await dialog.showSaveDialog({
@@ -153,7 +203,7 @@ ipcMain.handle(
       plan,
       source,
       output: save.filePath,
-      images: imageKeys(images),
+      images: introKeys(intro),
       root: ROOT,
       ...paths,
       onProgress: (progress) => send({ type: "progress", progress }),

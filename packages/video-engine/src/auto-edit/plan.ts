@@ -37,7 +37,7 @@ export type Signals = {
   video: { fps: number; activity: number[]; boxes: (Box | null)[] };
 };
 
-export const styleIds = ["minimal", "standard", "punchy"] as const;
+export const styleIds = ["light", "minimal", "standard", "punchy"] as const;
 export type StyleId = (typeof styleIds)[number];
 
 export type Style = {
@@ -62,16 +62,29 @@ export type Style = {
 };
 
 export const styles: Record<StyleId, Style> = {
+  light: {
+    label: "Light",
+    description:
+      "Keeps your pacing: only cuts silences longer than 3 seconds, zooms on code, plays long silent typing at 2×. No automatic animations.",
+    minSilence: 3,
+    pad: 0.4,
+    workSpeed: 2,
+    maxWork: 60,
+    zoom: true,
+    maxZoom: 2,
+    idleForAnimation: Number.POSITIVE_INFINITY,
+    sfx: false,
+  },
   minimal: {
     label: "Minimal",
     description:
       "Cuts dead air, gentle zooms on code, animations only where you talk over an idle screen. Suits scripting tutorials.",
-    minSilence: 0.6,
+    minSilence: 0.5,
     pad: 0.15,
     workSpeed: 3,
     maxWork: 12,
     zoom: true,
-    maxZoom: 1.6,
+    maxZoom: 2,
     idleForAnimation: 5,
     sfx: false,
   },
@@ -79,12 +92,12 @@ export const styles: Record<StyleId, Style> = {
     label: "Standard",
     description:
       "Tighter cuts, stronger zooms, animations for idle explanations, quiet sound effects.",
-    minSilence: 0.45,
+    minSilence: 0.4,
     pad: 0.12,
     workSpeed: 4,
     maxWork: 8,
     zoom: true,
-    maxZoom: 1.9,
+    maxZoom: 2.2,
     idleForAnimation: 4,
     sfx: true,
   },
@@ -92,12 +105,12 @@ export const styles: Record<StyleId, Style> = {
     label: "Punchy",
     description:
       "Jump cuts on every pause, fast typing, frequent animations and sound effects.",
-    minSilence: 0.3,
+    minSilence: 0.25,
     pad: 0.08,
     workSpeed: 6,
     maxWork: 5,
     zoom: true,
-    maxZoom: 2.2,
+    maxZoom: 2.5,
     idleForAnimation: 3,
     sfx: true,
   },
@@ -140,6 +153,10 @@ export type Clip = z.infer<typeof clipSchema>;
 export const introSchema = z.object({
   title: z.string().min(1).max(60),
   subtitle: z.string().max(120).default(""),
+  /** Short tag above the title, such as "NEW GAME · FREE TO PLAY". */
+  badge: z.string().max(40).default(""),
+  /** Media key for a gameplay clip that plays behind the intro, muted low. */
+  video: z.string().nullable().default(null),
   /** Media keys for screenshots of the game, in the order they show. */
   images: z.array(z.string()).max(6).default([]),
   seconds: z.number().min(2).max(10).default(4),
@@ -175,10 +192,15 @@ export type PlanOptions = {
   intro?: Intro | null;
   /** Turn off animation slots for idle talking, keeping markers only. */
   autoAnimations?: boolean;
+  /**
+   * Source spans to leave out whatever was said, as [from, to] seconds: a
+   * take that went wrong, broken code later fixed on camera.
+   */
+  cuts?: [number, number][];
 };
 
 const STEP = 0.1; // planning grid, seconds
-const MIN_WORK = 1.6; // shortest silent work worth keeping, seconds
+const MIN_WORK = 3; // shortest silent work worth speeding up, seconds
 
 type Label = "talk" | "idle-talk" | "work" | "dead";
 
@@ -211,22 +233,72 @@ export function speechMask(signals: Signals, style: Style): boolean[] {
 }
 
 /**
- * Screen-activity mask on the planning grid. A sample counts as activity when
- * more than `minChange` of the pixels changed (0.0001 of a 320x180 thumbnail
- * is six pixels: about one typed character at 1080p); activity is then held for
- * 0.75 s either side so typing bursts read as one stretch of work.
+ * Which sampled frames show real work on screen. Tuned on Roblox Studio
+ * screen recordings: a blinking caret changes a few pixels in the same place
+ * every half second, and moving the mouse changes two cursor-sized spots far
+ * apart (where it was and where it is), neither of which is work. A sample
+ * counts when more than `bigChange` of the pixels changed, or when a small,
+ * compact change (a typed character fills much of its own box) happened
+ * somewhere new: its box moved more than 1% of the frame from the last one.
  */
-export function activityMask(signals: Signals, minChange = 0.0001): boolean[] {
-  const { fps, activity } = signals.video;
+export function workSamples(
+  signals: Signals,
+  minChange = 0.00006,
+  bigChange = 0.0006,
+): boolean[] {
+  const { activity, boxes } = signals.video;
+  let last: { x: number; y: number } | null = null;
+  return activity.map((a, i) => {
+    const box = boxes[i];
+    if (!box || a <= minChange) return false;
+    if (a > bigChange) {
+      last = null;
+      return true;
+    }
+    // Share of the change's bounding box that changed: typing is compact,
+    // a mouse move is two specks with empty space between them.
+    if (a / Math.max(box.w * box.h, 1e-6) < 0.08) return false;
+    const center = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+    const moved =
+      !last ||
+      Math.abs(center.x - last.x) > 0.01 ||
+      Math.abs(center.y - last.y) > 0.01;
+    last = center;
+    return moved;
+  });
+}
+
+/**
+ * Screen-activity mask on the planning grid: work samples (see workSamples),
+ * held for 0.75 s either side so typing bursts read as one stretch of work.
+ */
+export function activityMask(signals: Signals): boolean[] {
+  const { fps } = signals.video;
+  const work = workSamples(signals);
   const steps = Math.ceil(signals.duration / STEP);
   const raw = Array.from({ length: steps }, (_, i) => {
     const a = Math.floor(i * STEP * fps),
       b = Math.max(a + 1, Math.floor((i + 1) * STEP * fps));
-    for (let j = a; j < b && j < activity.length; j++)
-      if (activity[j] > minChange) return true;
+    for (let j = a; j < b && j < work.length; j++) if (work[j]) return true;
     return false;
   });
   return dilate(raw, Math.round(0.75 / STEP));
+}
+
+/**
+ * Shots: stretches between full-screen changes (switching between the script
+ * and a playtest, opening another window). One shot keeps one zoom, so the
+ * camera does not jump on every jump cut.
+ */
+export function shotBounds(signals: Signals, cut = 0.2): number[] {
+  const { fps, activity } = signals.video;
+  const bounds = [0];
+  activity.forEach((a, i) => {
+    const t = i / fps;
+    if (a > cut && t - bounds[bounds.length - 1] > 1) bounds.push(t);
+  });
+  bounds.push(signals.duration);
+  return bounds;
 }
 
 function closeGaps(mask: boolean[], max: number) {
@@ -278,33 +350,33 @@ export function zoomBox(
   maxZoom: number,
 ): Box | null {
   const { fps, boxes } = signals.video;
+  const { activity } = signals.video;
+  const start = Math.floor(from * fps),
+    end = Math.ceil(to * fps);
+  // Moving game footage in a shot means a playtest: show the whole screen.
+  const sampled = activity.slice(start, end);
+  const busy = sampled.filter((a) => a > 0.02).length;
+  if (sampled.length && busy / sampled.length > 0.3) return null;
+  // Aim at small, local changes (typing, the cursor); redraws of most of the
+  // screen say nothing about where to look.
   const picked = boxes
-    .slice(Math.floor(from * fps), Math.ceil(to * fps))
-    .filter((b): b is Box => b !== null);
+    .slice(start, end)
+    .filter((b, k): b is Box => b !== null && activity[start + k] <= 0.02);
   if (!picked.length) return null;
-  // Trim stray changes (a notification, the cursor crossing the screen) by
-  // using the 10th to 90th percentile of the edges, not their extremes.
-  const left = percentile(
-      picked.map((b) => b.x),
-      0.1,
-    ),
-    top = percentile(
-      picked.map((b) => b.y),
-      0.1,
-    ),
-    right = percentile(
-      picked.map((b) => b.x + b.w),
-      0.9,
-    ),
-    bottom = percentile(
-      picked.map((b) => b.y + b.h),
-      0.9,
-    );
+  // Aim at where the work is: the middle half of the change centres, so a
+  // popup, the output panel or a stray cursor at the edges does not widen
+  // the shot. Typing in a script stays inside that box most of the time.
+  const xs = picked.map((b) => b.x + b.w / 2),
+    ys = picked.map((b) => b.y + b.h / 2);
+  const left = percentile(xs, 0.25),
+    right = percentile(xs, 0.75),
+    top = percentile(ys, 0.25),
+    bottom = percentile(ys, 0.75);
   // A box with equal normalized width and height has the frame's own aspect
   // ratio in pixels, so the zoomed picture is never stretched.
   const size = Math.max(
-    (right - left) * 1.3,
-    (bottom - top) * 1.3,
+    (right - left) * 1.6,
+    (bottom - top) * 1.6,
     1 / maxZoom,
   );
   if (size > 0.8) return null;
@@ -331,6 +403,7 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
   const style = styles[options.style];
   const speech = speechMask(signals, style);
   const active = activityMask(signals);
+  const shots = shotBounds(signals);
   const labels: Label[] = speech.map((talking, i) =>
     talking ? (active[i] ? "talk" : "idle-talk") : active[i] ? "work" : "dead",
   );
@@ -339,6 +412,14 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
   let list = runs(labels).map((r) =>
     r.label === "idle-talk" && r.to - r.from < style.idleForAnimation
       ? { ...r, label: "talk" as Label }
+      : r,
+  );
+  // A few seconds of silent change between sentences (a word typed while
+  // thinking, the mouse moving) is a pause: cut it like dead air. Speeding up
+  // a second or two between sentences reads as a glitch.
+  list = list.map((r) =>
+    r.label === "work" && r.to - r.from < MIN_WORK
+      ? { ...r, label: "dead" as Label }
       : r,
   );
   list = mergeShort(list, 0.3);
@@ -350,8 +431,6 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     const length = run.to - run.from;
     if (run.label === "dead") continue;
     if (run.label === "work") {
-      // A second or so of silent change next to speech is the tail of the
-      // activity window, not real work; sped up it would only flicker.
       if (length < MIN_WORK) continue;
       const keep = Math.min(length, style.maxWork * style.workSpeed);
       clips.push({
@@ -359,7 +438,10 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
         to: round(run.from + keep),
         speed: style.workSpeed,
         reason: "work",
-        visual: { type: "screen", zoom: screenZoom(signals, run, style) },
+        visual: {
+          type: "screen",
+          zoom: screenZoom(signals, run, style, shots),
+        },
       });
       continue;
     }
@@ -383,11 +465,14 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
       to: round(run.to),
       speed: 1,
       reason: "talking",
-      visual: { type: "screen", zoom: screenZoom(signals, run, style) },
+      visual: { type: "screen", zoom: screenZoom(signals, run, style, shots) },
     });
   }
 
-  const withMarkers = applyMarkers(clips, options.markers ?? []);
+  const withMarkers = removeSpans(
+    applyMarkers(clips, options.markers ?? []),
+    options.cuts ?? [],
+  );
   const plan: EditPlan = {
     version: 1,
     style: options.style,
@@ -406,8 +491,22 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     : editPlanSchema.parse(plan);
 }
 
-function screenZoom(signals: Signals, run: Run, style: Style) {
-  return style.zoom ? zoomBox(signals, run.from, run.to, style.maxZoom) : null;
+/** The zoom for a stretch of screen: the zoom of the shot it sits in. */
+function screenZoom(
+  signals: Signals,
+  run: Run,
+  style: Style,
+  shots: number[],
+): Box | null {
+  if (!style.zoom) return null;
+  const mid = (run.from + run.to) / 2;
+  const k = Math.max(0, shots.findIndex((t) => t > mid) - 1);
+  return zoomBox(
+    signals,
+    shots[k],
+    shots[k + 1] ?? signals.duration,
+    style.maxZoom,
+  );
 }
 
 function mergeShort(list: Run[], min: number): Run[] {
@@ -417,6 +516,21 @@ function mergeShort(list: Run[], min: number): Run[] {
     if (last && (run.to - run.from < min || last.label === run.label)) {
       last.to = run.to;
     } else out.push({ ...run });
+  }
+  return out;
+}
+
+/** Removes source spans from the clips, splitting any clip they cross. */
+export function removeSpans(clips: Clip[], spans: [number, number][]): Clip[] {
+  let out = clips;
+  for (const [from, to] of spans) {
+    out = out.flatMap((clip) => {
+      if (clip.to <= from || clip.from >= to) return [clip];
+      const parts: Clip[] = [];
+      if (clip.from < from) parts.push({ ...clip, to: round(from) });
+      if (clip.to > to) parts.push({ ...clip, from: round(to) });
+      return parts.filter((c) => c.to - c.from > 0.05);
+    });
   }
   return out;
 }
