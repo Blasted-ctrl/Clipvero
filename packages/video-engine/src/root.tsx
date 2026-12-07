@@ -18,6 +18,9 @@ const emptyPlan: EditPlan = {
   },
   clips: [],
   sfx: false,
+  music: null,
+  sounds: [],
+  overlays: [],
   note: null,
 };
 function Root() {

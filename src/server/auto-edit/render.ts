@@ -30,6 +30,11 @@ const MIME: Record<string, string> = {
   ".mkv": "video/x-matroska",
   ".webm": "video/webm",
   ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -85,7 +90,14 @@ export async function fileServer(files: Record<string, string>) {
   };
 }
 
-/** The files a tutorial render may read: the recording, sounds, screenshots. */
+const AUDIO = new Set([".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac"]);
+const VIDEO = new Set([".mp4", ".mov", ".mkv", ".webm"]);
+
+/**
+ * The files a tutorial render may read: the recording, the built-in sounds,
+ * and named extras (intro screenshots and gameplay, library music, sounds
+ * and images).
+ */
 export function mediaFiles(
   sfxDir: string,
   source: string,
@@ -109,7 +121,14 @@ export function mediaMap(
       .filter((k) => k !== "source")
       .map((k) => [
         k,
-        { src: url(k), kind: files[k].endsWith(".mp3") ? "audio" : "image" },
+        {
+          src: url(k),
+          kind: AUDIO.has(extname(files[k]).toLowerCase())
+            ? "audio"
+            : VIDEO.has(extname(files[k]).toLowerCase())
+              ? "video"
+              : "image",
+        },
       ]),
   );
 }
@@ -195,6 +214,10 @@ export async function renderTutorial(options: RenderOptions) {
       inputProps,
       puppeteerInstance: browser,
       binariesDirectory,
+      // Sharp code text: near-lossless frames from the browser and a low
+      // CRF, since YouTube re-encodes everything anyway.
+      jpegQuality: 95,
+      crf: 16,
     };
     if (composition.durationInFrames <= CHUNK_FRAMES) {
       await renderMedia({

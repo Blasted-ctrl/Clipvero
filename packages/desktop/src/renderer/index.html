@@ -32,6 +32,7 @@
       }
       button,
       input,
+      select,
       textarea {
         font: inherit;
         color: inherit;
@@ -57,12 +58,16 @@
         font-weight: 600;
       }
       input,
+      select,
       textarea {
         width: 100%;
         background: #0b1016;
         border: 1px solid var(--line);
         border-radius: 8px;
         padding: 8px 10px;
+      }
+      input[type="range"] {
+        padding: 0;
       }
       label {
         display: block;

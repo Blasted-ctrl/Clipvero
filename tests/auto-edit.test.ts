@@ -3,9 +3,12 @@ import { test } from "node:test";
 import {
   applyMarkers,
   editPlanSchema,
+  outputFrameAt,
+  outputSpan,
   planEdit,
   planSeconds,
   sourceTimeAt,
+  typingSpans,
   workSamples,
   zoomBox,
   type Box,
@@ -239,4 +242,59 @@ test("bright shots (playtests, web pages) are not zoomed", () => {
   assert.ok(zoomBox(s, 0, 30, 2), "dark editor is zoomed");
   s.video.luma = Array.from({ length: 30 * fps }, () => 0.4);
   assert.equal(zoomBox(s, 0, 30, 2), null);
+});
+
+test("zoom follows typing and lets go a few seconds after it stops", () => {
+  // Typing 0-10 s, talking over still code 10-40 s, typing again 40-50 s.
+  const s = signals(
+    60,
+    [[0, 60]],
+    [
+      [0, 10],
+      [40, 50],
+    ],
+  );
+  // A caret that moves a little each sample, as when typing.
+  s.video.boxes = s.video.boxes.map((b, i) =>
+    b ? { ...b, x: 0.1 + (i % 7) * 0.02 } : b,
+  );
+  const spans = typingSpans(s, 0, 60);
+  const zoomed = spans.filter(([, , on]) => on);
+  assert.equal(zoomed.length, 2);
+  assert.ok(zoomed[0][1] <= 16, "lets go within the hold after typing");
+  assert.ok(zoomed[1][0] >= 38 && zoomed[1][0] <= 40);
+  assert.ok(spans.some(([a, b, on]) => !on && a < 30 && b > 30));
+});
+
+test("sounds and pictures follow the source time through cuts", () => {
+  const plan = editPlanSchema.parse({
+    version: 1,
+    style: "light",
+    source: { duration: 60, width: 1280, height: 720 },
+    intro: null,
+    clips: [
+      {
+        from: 0,
+        to: 10,
+        speed: 1,
+        reason: "talking",
+        visual: { type: "screen", zoom: null },
+      },
+      {
+        from: 20,
+        to: 30,
+        speed: 2,
+        reason: "work",
+        visual: { type: "screen", zoom: null },
+      },
+    ],
+    sfx: false,
+    note: null,
+  });
+  assert.equal(plan.sounds.length, 0, "older plans get empty extras");
+  assert.equal(outputFrameAt(plan, 5), 150);
+  assert.equal(outputFrameAt(plan, 15), null, "cut seconds have no frame");
+  assert.equal(outputFrameAt(plan, 24), 300 + 60);
+  assert.deepEqual(outputSpan(plan, 8, 22), [240, 330]);
+  assert.equal(outputSpan(plan, 12, 18), null);
 });

@@ -13,10 +13,14 @@ import {
 import type { MediaMap } from "../composition";
 import { sfxId, type SfxName } from "../sfx";
 import { DotProductScene } from "./dot-product";
+import { OverlayCard } from "./overlay";
 import {
   clipFrames,
   FPS,
   introFrames,
+  outputFrameAt,
+  outputSpan,
+  planFrames,
   type Box,
   type Clip,
   type EditPlan,
@@ -393,6 +397,46 @@ export function TutorialComposition({ plan, source, media }: TutorialProps) {
           )}
         </Sequence>
       ))}
+      {plan.overlays.map((overlay, i) => {
+        const span = outputSpan(plan, overlay.from, overlay.to);
+        return span ? (
+          <Sequence
+            key={`overlay-${i}`}
+            from={span[0]}
+            durationInFrames={span[1] - span[0]}
+          >
+            <OverlayCard
+              overlay={overlay}
+              media={media}
+              frames={span[1] - span[0]}
+            />
+          </Sequence>
+        ) : null;
+      })}
+      {plan.music && media[plan.music.key] ? (
+        <Sequence
+          from={introFrames(plan.intro)}
+          durationInFrames={Math.max(
+            1,
+            planFrames(plan) - introFrames(plan.intro),
+          )}
+        >
+          <Audio
+            src={media[plan.music.key].src}
+            volume={plan.music.volume}
+            loop
+          />
+        </Sequence>
+      ) : null}
+      {plan.sounds.map((sound, i) => {
+        const at = outputFrameAt(plan, sound.at);
+        const file = media[sound.key];
+        return at !== null && file ? (
+          <Sequence key={`sound-${i}`} from={at} durationInFrames={FPS * 8}>
+            <Audio src={file.src} volume={sound.volume} />
+          </Sequence>
+        ) : null;
+      })}
       {tutorialCues(plan).map((cue, i) => {
         const file = media[sfxId(cue.sound)];
         return file ? (

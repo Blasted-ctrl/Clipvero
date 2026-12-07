@@ -14,11 +14,14 @@ import {
   type Clip,
   type EditPlan,
   type Marker,
+  type Music,
+  type Overlay,
+  type Sound,
   type StyleId,
 } from "@clipvero/video-engine/auto-edit";
 import { TutorialComposition } from "@clipvero/video-engine/auto-edit/tutorial";
 import type { MediaMap } from "@clipvero/video-engine/composition";
-import type { DesktopApi, Recording } from "../api";
+import type { DesktopApi, LibraryItem, LibraryKind, Recording } from "../api";
 
 declare global {
   interface Window {
@@ -67,6 +70,21 @@ function App() {
     null,
   );
   const [render, setRender] = useState<RenderState>({ status: "idle" });
+  const [library, setLibrary] = useState<LibraryItem[]>([]);
+  const [music, setMusic] = useState<Music | null>(null);
+  const [sounds, setSounds] = useState<Sound[]>([]);
+  const [overlays, setOverlays] = useState<Overlay[]>([]);
+  const [placing, setPlacing] = useState<
+    | { kind: "sound"; at: number; key: string }
+    | {
+        kind: "image";
+        at: number;
+        key: string;
+        caption: string;
+        seconds: string;
+      }
+    | null
+  >(null);
   const player = useRef<PlayerRef>(null);
 
   useEffect(
@@ -81,6 +99,33 @@ function App() {
       }),
     [],
   );
+
+  useEffect(() => {
+    void api.libraryList().then(setLibrary);
+  }, []);
+
+  // Music, sounds and pictures apply to the current plan at once, and are
+  // passed along when the edit is planned again.
+  function applyExtras(next: {
+    music?: Music | null;
+    sounds?: Sound[];
+    overlays?: Overlay[];
+  }) {
+    if (next.music !== undefined) setMusic(next.music);
+    if (next.sounds) setSounds(next.sounds);
+    if (next.overlays) setOverlays(next.overlays);
+    if (plan) setPlan({ ...plan, ...next });
+  }
+
+  async function addToLibrary(kind: LibraryKind) {
+    await run("Copying into your library…", async () => {
+      setLibrary(await api.libraryAdd(kind));
+      if (recording)
+        setPreview(
+          await api.preview(recording.path, { images, video: gameplay }),
+        );
+    });
+  }
 
   async function run<T>(label: string, task: () => Promise<T>) {
     setBusy(label);
@@ -113,6 +158,9 @@ function App() {
           targetSeconds: minutes > 0 ? minutes * 60 : undefined,
           topic: topic.trim() || undefined,
           markers: nextMarkers,
+          music,
+          sounds,
+          overlays,
           intro: introTitle.trim()
             ? {
                 title: introTitle.trim(),
@@ -162,6 +210,60 @@ function App() {
     if (at === null)
       return setError("Move past the intro to add an animation.");
     setAdding({ at, text: "" });
+  }
+
+  function startPlacing(kind: "sound" | "image") {
+    if (!plan || !player.current) return;
+    player.current.pause();
+    const at = sourceTimeAt(plan, player.current.getCurrentFrame());
+    if (at === null) return setError("Move past the intro first.");
+    const first = library.find((i) => i.kind === kind);
+    setPlacing(
+      kind === "sound"
+        ? { kind, at, key: first?.key ?? "" }
+        : {
+            kind,
+            at,
+            key: first?.key ?? "formula:dot-product",
+            caption: "",
+            seconds: "10",
+          },
+    );
+  }
+
+  function confirmPlacing() {
+    if (!placing) return;
+    const item = library.find((i) => i.key === placing.key);
+    if (placing.kind === "sound") {
+      if (!item) return;
+      applyExtras({
+        sounds: [
+          ...sounds,
+          {
+            at: placing.at,
+            key: item.key,
+            name: item.name,
+            volume: item.volume,
+          },
+        ].sort((a, b) => a.at - b.at),
+      });
+    } else {
+      const seconds = Math.min(120, Math.max(1, Number(placing.seconds) || 10));
+      const formula = placing.key === "formula:dot-product";
+      applyExtras({
+        overlays: [
+          ...overlays,
+          {
+            from: placing.at,
+            to: placing.at + seconds,
+            image: formula ? null : placing.key,
+            formula: formula ? ("dot-product" as const) : null,
+            caption: placing.caption.trim().slice(0, 120),
+          },
+        ].sort((a, b) => a.from - b.from),
+      });
+    }
+    setPlacing(null);
   }
 
   async function confirmAdding() {
@@ -317,6 +419,154 @@ function App() {
             : "Add screenshots"}
         </button>
 
+        <label>Library: music, sounds and images</label>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button onClick={() => addToLibrary("music")}>Add music</button>
+          <button onClick={() => addToLibrary("sound")}>Add sounds</button>
+          <button onClick={() => addToLibrary("image")}>Add images</button>
+        </div>
+        <p style={{ color: "var(--muted)", fontSize: 12, margin: "6px 0" }}>
+          Files are copied into Clipvero once and stay available for every
+          video.
+        </p>
+        <ul
+          aria-label="Library"
+          style={{
+            listStyle: "none",
+            padding: 0,
+            margin: 0,
+            maxHeight: 220,
+            overflowY: "auto",
+          }}
+        >
+          {library.map((item) => (
+            <li
+              key={item.key}
+              style={{
+                display: "flex",
+                gap: 6,
+                alignItems: "center",
+                fontSize: 12,
+                padding: "3px 0",
+              }}
+            >
+              <span style={{ width: 42, color: "var(--muted)" }}>
+                {item.kind}
+              </span>
+              <span style={{ flex: 1, overflow: "hidden" }}>{item.name}</span>
+              {item.builtin ? null : (
+                <button
+                  aria-label={`Remove ${item.name} from the library`}
+                  onClick={async () =>
+                    setLibrary(await api.libraryRemove(item.id))
+                  }
+                >
+                  ✕
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+
+        <label htmlFor="music">Background music</label>
+        <select
+          id="music"
+          value={music?.key ?? ""}
+          onChange={(e) => {
+            const item = library.find((i) => i.key === e.target.value);
+            applyExtras({
+              music: item
+                ? {
+                    key: item.key,
+                    name: item.name,
+                    volume: music?.volume ?? 0.08,
+                  }
+                : null,
+            });
+          }}
+        >
+          <option value="">None</option>
+          {library
+            .filter((i) => i.kind === "music")
+            .map((i) => (
+              <option key={i.key} value={i.key}>
+                {i.name}
+              </option>
+            ))}
+        </select>
+        {music ? (
+          <label style={{ fontSize: 12 }}>
+            Music volume {Math.round(music.volume * 100)}%
+            <input
+              type="range"
+              aria-label="Music volume"
+              min={0}
+              max={0.4}
+              step={0.01}
+              value={music.volume}
+              onChange={(e) =>
+                applyExtras({
+                  music: { ...music, volume: Number(e.target.value) },
+                })
+              }
+              style={{ width: "100%" }}
+            />
+          </label>
+        ) : null}
+
+        {sounds.length ? (
+          <>
+            <label>Your sounds</label>
+            {sounds.map((sound, i) => (
+              <div
+                key={i}
+                style={{ display: "flex", gap: 8, alignItems: "center" }}
+              >
+                <span style={{ flex: 1 }}>
+                  {clock(sound.at)} · {sound.name || "Sound"}
+                </span>
+                <button
+                  aria-label={`Remove sound at ${clock(sound.at)}`}
+                  onClick={() =>
+                    applyExtras({ sounds: sounds.filter((_, j) => j !== i) })
+                  }
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </>
+        ) : null}
+
+        {overlays.length ? (
+          <>
+            <label>Your pictures</label>
+            {overlays.map((o, i) => (
+              <div
+                key={i}
+                style={{ display: "flex", gap: 8, alignItems: "center" }}
+              >
+                <span style={{ flex: 1 }}>
+                  {clock(o.from)}–{clock(o.to)} ·{" "}
+                  {o.formula
+                    ? "Dot product formula"
+                    : (library.find((l) => l.key === o.image)?.name ?? "Image")}
+                </span>
+                <button
+                  aria-label={`Remove picture at ${clock(o.from)}`}
+                  onClick={() =>
+                    applyExtras({
+                      overlays: overlays.filter((_, j) => j !== i),
+                    })
+                  }
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </>
+        ) : null}
+
         {markers.length ? (
           <>
             <label>Your animations</label>
@@ -396,6 +646,12 @@ function App() {
                 {plan.clips.length} clips · {styles[plan.style].label}
               </span>
               <span style={{ flex: 1 }} />
+              <button onClick={() => startPlacing("sound")}>
+                Add sound here
+              </button>
+              <button onClick={() => startPlacing("image")}>
+                Add picture here
+              </button>
               <button onClick={startAdding}>Add animation here</button>
               <button
                 className="primary"
@@ -436,6 +692,79 @@ function App() {
               <p role="alert" style={{ color: "#ff8a8a" }}>
                 Render failed: {render.message}
               </p>
+            ) : null}
+            {placing ? (
+              <div
+                style={{
+                  background: "var(--panel)",
+                  padding: 12,
+                  borderRadius: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <label htmlFor="placing">
+                  {placing.kind === "sound" ? "Sound" : "Picture"} at{" "}
+                  {clock(placing.at)} of the recording
+                </label>
+                <select
+                  id="placing"
+                  value={placing.key}
+                  onChange={(e) =>
+                    setPlacing({ ...placing, key: e.target.value })
+                  }
+                >
+                  {placing.kind === "image" ? (
+                    <option value="formula:dot-product">
+                      Dot product formula (built in)
+                    </option>
+                  ) : null}
+                  {library
+                    .filter((i) => i.kind === placing.kind)
+                    .map((i) => (
+                      <option key={i.key} value={i.key}>
+                        {i.name}
+                      </option>
+                    ))}
+                </select>
+                {placing.kind === "image" ? (
+                  <>
+                    <input
+                      aria-label="Caption"
+                      placeholder="Caption (optional)"
+                      style={{ marginTop: 6 }}
+                      value={placing.caption}
+                      onChange={(e) =>
+                        setPlacing({ ...placing, caption: e.target.value })
+                      }
+                    />
+                    <label htmlFor="seconds" style={{ fontSize: 12 }}>
+                      Stays up for (seconds of recording)
+                    </label>
+                    <input
+                      id="seconds"
+                      inputMode="decimal"
+                      value={placing.seconds}
+                      onChange={(e) =>
+                        setPlacing({ ...placing, seconds: e.target.value })
+                      }
+                    />
+                  </>
+                ) : library.some((i) => i.kind === "sound") ? null : (
+                  <p style={{ color: "var(--muted)" }}>
+                    Add sounds to your library first.
+                  </p>
+                )}
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <button
+                    className="primary"
+                    disabled={!placing.key}
+                    onClick={confirmPlacing}
+                  >
+                    Add
+                  </button>
+                  <button onClick={() => setPlacing(null)}>Cancel</button>
+                </div>
+              </div>
             ) : null}
             {adding ? (
               <div

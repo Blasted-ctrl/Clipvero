@@ -6,6 +6,8 @@
  *   pnpm autoedit recording.mp4 --target 120 --marker "125:Dot product in Roblox"
  *   pnpm autoedit recording.mp4 --intro-title "My Game" --intro-image shot.png --intro-video play.mp4
  *   pnpm autoedit recording.mp4 --cut 610-742      (leave out a source span, seconds)
+ *   pnpm autoedit recording.mp4 --music song.mp3:0.08 --sound "754.2:boom.wav"
+ *   pnpm autoedit recording.mp4 --picture "300-330:formula:Dot product" --picture "400-410:diagram.png"
  *   pnpm autoedit recording.mp4 --plan-only          (writes the plan, no render)
  *   pnpm autoedit recording.mp4 --plan edited.json   (renders an edited plan)
  *
@@ -22,6 +24,8 @@ import {
   planSeconds,
   styleIds,
   type Marker,
+  type Overlay,
+  type Sound,
   type StyleId,
 } from "@clipvero/video-engine/auto-edit";
 import {
@@ -44,6 +48,9 @@ const { values, positionals } = parseArgs({
     "intro-badge": { type: "string" },
     "intro-seconds": { type: "string" },
     cut: { type: "string", multiple: true },
+    music: { type: "string" },
+    sound: { type: "string", multiple: true },
+    picture: { type: "string", multiple: true },
     out: { type: "string" },
     plan: { type: "string" },
     "plan-only": { type: "boolean", default: false },
@@ -86,6 +93,48 @@ const images: Record<string, string> = Object.fromEntries(
 );
 if (values["intro-video"]) images["intro-video"] = values["intro-video"];
 
+// Music, sounds and pictures, all in source seconds.
+let music = null as { key: string; name: string; volume: number } | null;
+if (values.music) {
+  const match = values.music.match(/^(.+?)(?::(\d*\.?\d+))?$/)!;
+  images["music"] = match[1];
+  music = {
+    key: "music",
+    name: basename(match[1]),
+    volume: match[2] ? Number(match[2]) : 0.08,
+  };
+}
+const sounds: Sound[] = (values.sound ?? []).map((v, i) => {
+  const match = v.match(/^(\d+(?:\.\d+)?):(.+?)(?::(\d*\.?\d+))?$/);
+  if (!match)
+    fail(
+      `--sound "${v}" should look like "754.2:boom.wav" or "754.2:boom.wav:0.8".`,
+    );
+  images[`sound-${i}`] = match[2];
+  return {
+    at: Number(match[1]),
+    key: `sound-${i}`,
+    name: basename(match[2]),
+    volume: match[3] ? Number(match[3]) : 1,
+  };
+});
+const overlays: Overlay[] = (values.picture ?? []).map((v, i) => {
+  const match = v.match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?):([^:]+)(?::(.*))?$/);
+  if (!match || Number(match[2]) <= Number(match[1]))
+    fail(
+      `--picture "${v}" should look like "300-330:formula:Caption" or "300-330:image.png".`,
+    );
+  const formula = match[3] === "formula";
+  if (!formula) images[`picture-${i}`] = match[3];
+  return {
+    from: Number(match[1]),
+    to: Number(match[2]),
+    image: formula ? null : `picture-${i}`,
+    formula: formula ? ("dot-product" as const) : null,
+    caption: (match[4] ?? "").slice(0, 120),
+  };
+});
+
 // Several recordings of one video are joined in order first.
 let input = positionals[0];
 if (positionals.length > 1) {
@@ -111,13 +160,16 @@ if (values.plan) {
     topic: values.topic,
     markers,
     cuts,
+    music,
+    sounds,
+    overlays,
     autoAnimations: !values["no-animations"],
     intro: values["intro-title"]
       ? introSchema.parse({
           title: values["intro-title"],
           subtitle: values["intro-subtitle"] ?? "",
           badge: values["intro-badge"] ?? "",
-          images: Object.keys(images).filter((k) => k !== "intro-video"),
+          images: Object.keys(images).filter((k) => /^intro-\d+$/.test(k)),
           video: values["intro-video"] ? "intro-video" : null,
           seconds: values["intro-seconds"]
             ? Number(values["intro-seconds"])

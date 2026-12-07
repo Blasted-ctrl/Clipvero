@@ -1,6 +1,9 @@
 import type {
   EditPlan,
   Marker,
+  Music,
+  Overlay,
+  Sound,
   StyleId,
 } from "@clipvero/video-engine/auto-edit";
 import type { MediaMap } from "@clipvero/video-engine/composition";
@@ -23,6 +26,9 @@ export type AnalyzeRequest = {
   targetSeconds?: number;
   topic?: string;
   markers: Marker[];
+  music?: Music | null;
+  sounds?: Sound[];
+  overlays?: Overlay[];
   intro: {
     title: string;
     subtitle: string;
@@ -30,6 +36,20 @@ export type AnalyzeRequest = {
     images: string[];
     video: string | null;
   } | null;
+};
+
+export type LibraryKind = "music" | "sound" | "image";
+
+/** A file in the creator's media library, or a built-in sound. */
+export type LibraryItem = {
+  id: string;
+  /** Media key the plan uses to refer to it. */
+  key: string;
+  name: string;
+  kind: LibraryKind;
+  /** Default volume when it is added to an edit (0 to 2, 1 = as recorded). */
+  volume: number;
+  builtin: boolean;
 };
 
 /** Files picked for the game promo intro. */
@@ -53,4 +73,11 @@ export type DesktopApi = {
   render(plan: EditPlan, path: string, intro: IntroMedia): Promise<boolean>;
   onRender(listener: (event: RenderEvent) => void): () => void;
   reveal(path: string): Promise<void>;
+  libraryList(): Promise<LibraryItem[]>;
+  libraryAdd(kind: LibraryKind): Promise<LibraryItem[]>;
+  libraryUpdate(
+    id: string,
+    change: { name?: string; volume?: number },
+  ): Promise<LibraryItem[]>;
+  libraryRemove(id: string): Promise<LibraryItem[]>;
 };

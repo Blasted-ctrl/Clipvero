@@ -5,11 +5,22 @@
  * Electron). The window can only use files the user picked in a dialog.
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, extname, join, resolve } from "node:path";
 import {
   introSchema,
+  musicSchema,
+  overlaySchema,
   planEdit,
+  soundSchema,
   type EditPlan,
   type Signals,
 } from "@clipvero/video-engine/auto-edit";
@@ -24,7 +35,14 @@ import {
   mediaMap,
   renderTutorial,
 } from "../../../src/server/auto-edit/render";
-import type { AnalyzeRequest, IntroMedia, RenderEvent } from "./api";
+import { sfxId, sfxNames } from "@clipvero/video-engine/sfx";
+import type {
+  AnalyzeRequest,
+  IntroMedia,
+  LibraryItem,
+  LibraryKind,
+  RenderEvent,
+} from "./api";
 
 /** The repository root: composition entry and sound pack live there. */
 const ROOT = resolve(__dirname, "../../..");
@@ -72,6 +90,66 @@ function introKeys(intro: IntroMedia) {
   );
   if (intro.video) keys["intro-video"] = allowed(intro.video);
   return keys;
+}
+
+/**
+ * The creator's media library: music, sound effects and images imported once
+ * and reused across videos. Files are copied into the app's data folder, so
+ * moving or deleting the originals does not break old edits. The built-in
+ * sound pack is listed too, but cannot be removed.
+ */
+const LIBRARY_EXTENSIONS: Record<LibraryKind, string[]> = {
+  music: ["mp3", "wav", "ogg", "m4a", "aac", "flac"],
+  sound: ["mp3", "wav", "ogg", "m4a", "aac", "flac"],
+  image: ["png", "jpg", "jpeg", "webp"],
+};
+const libraryDir = () => join(app.getPath("userData"), "library");
+const libraryIndex = () => join(libraryDir(), "library.json");
+
+type StoredItem = Omit<LibraryItem, "key" | "builtin"> & { file: string };
+
+function readLibrary(): StoredItem[] {
+  try {
+    return JSON.parse(readFileSync(libraryIndex(), "utf8")) as StoredItem[];
+  } catch {
+    return [];
+  }
+}
+
+function writeLibrary(items: StoredItem[]) {
+  mkdirSync(libraryDir(), { recursive: true });
+  writeFileSync(libraryIndex(), JSON.stringify(items, null, 2));
+}
+
+function listLibrary(): LibraryItem[] {
+  const builtins: LibraryItem[] = sfxNames.map((name) => ({
+    id: name,
+    key: sfxId(name),
+    name: `${name[0].toUpperCase()}${name.slice(1)} (built-in)`,
+    kind: "sound",
+    volume: 0.6,
+    builtin: true,
+  }));
+  return [
+    ...readLibrary().map((item) => ({
+      id: item.id,
+      key: `lib-${item.id}`,
+      name: item.name,
+      kind: item.kind,
+      volume: item.volume,
+      builtin: false,
+    })),
+    ...builtins,
+  ];
+}
+
+/** Media keys for the library's own files (built-in sounds are added anyway). */
+function libraryKeys() {
+  return Object.fromEntries(
+    readLibrary()
+      .map((item) => [`lib-${item.id}`, join(libraryDir(), item.file)] as const)
+      .filter(([, path]) => existsSync(path)),
+  );
 }
 
 function createWindow() {
@@ -154,6 +232,67 @@ ipcMain.handle("pick-images", async () => {
   return chosen;
 });
 
+ipcMain.handle("library-list", () => listLibrary());
+
+ipcMain.handle("library-add", async (_event, kind: LibraryKind) => {
+  if (!(kind in LIBRARY_EXTENSIONS)) throw new Error("Unknown library kind.");
+  const result = await dialog.showOpenDialog({
+    title:
+      kind === "music"
+        ? "Add background music"
+        : kind === "sound"
+          ? "Add sound effects"
+          : "Add images",
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: kind, extensions: LIBRARY_EXTENSIONS[kind] }],
+  });
+  if (result.canceled) return listLibrary();
+  const items = readLibrary();
+  mkdirSync(libraryDir(), { recursive: true });
+  for (const path of result.filePaths) {
+    const id = randomUUID();
+    const file = `${id}${extname(path).toLowerCase()}`;
+    copyFileSync(path, join(libraryDir(), file));
+    items.push({
+      id,
+      name: basename(path, extname(path)).slice(0, 80),
+      kind,
+      volume: kind === "music" ? 0.08 : 1,
+      file,
+    });
+  }
+  writeLibrary(items);
+  return listLibrary();
+});
+
+ipcMain.handle(
+  "library-update",
+  (_event, id: string, change: { name?: string; volume?: number }) => {
+    const items = readLibrary().map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            name: change.name?.slice(0, 80) ?? item.name,
+            volume:
+              change.volume === undefined
+                ? item.volume
+                : Math.min(2, Math.max(0, change.volume)),
+          }
+        : item,
+    );
+    writeLibrary(items);
+    return listLibrary();
+  },
+);
+
+ipcMain.handle("library-remove", (_event, id: string) => {
+  const items = readLibrary();
+  const item = items.find((i) => i.id === id);
+  if (item) rmSync(join(libraryDir(), item.file), { force: true });
+  writeLibrary(items.filter((i) => i.id !== id));
+  return listLibrary();
+});
+
 ipcMain.handle("analyze", async (_event, request: AnalyzeRequest) => {
   const path = allowed(request.path);
   if (!signalCache.has(path)) signalCache.set(path, measureSignals(path));
@@ -164,11 +303,30 @@ ipcMain.handle("analyze", async (_event, request: AnalyzeRequest) => {
       video: request.intro?.video ?? null,
     }),
   );
+  // Library references must name files that exist, so a stale edit cannot
+  // point the renderer anywhere else.
+  const known = new Set([
+    ...Object.keys(libraryKeys()),
+    ...sfxNames.map((n) => sfxId(n)),
+  ]);
+  const music =
+    request.music && known.has(request.music.key)
+      ? musicSchema.parse(request.music)
+      : null;
+  const sounds = (request.sounds ?? [])
+    .filter((s) => known.has(s.key))
+    .map((s) => soundSchema.parse(s));
+  const overlays = (request.overlays ?? [])
+    .filter((o) => o.image === null || known.has(o.image))
+    .map((o) => overlaySchema.parse(o));
   return planEdit(signals, {
     style: request.style,
     targetSeconds: request.targetSeconds,
     topic: request.topic,
     markers: request.markers,
+    music,
+    sounds,
+    overlays,
     intro: request.intro?.title
       ? introSchema.parse({
           ...request.intro,
@@ -180,7 +338,10 @@ ipcMain.handle("analyze", async (_event, request: AnalyzeRequest) => {
 });
 
 ipcMain.handle("preview", async (_event, path: string, intro: IntroMedia) => {
-  const files = mediaFiles(paths.sfxDir, allowed(path), introKeys(intro));
+  const files = mediaFiles(paths.sfxDir, allowed(path), {
+    ...libraryKeys(),
+    ...introKeys(intro),
+  });
   await preview?.close();
   preview = await fileServer(files);
   return { source: preview.url("source"), media: mediaMap(files, preview.url) };
@@ -203,7 +364,7 @@ ipcMain.handle(
       plan,
       source,
       output: save.filePath,
-      images: introKeys(intro),
+      images: { ...libraryKeys(), ...introKeys(intro) },
       root: ROOT,
       ...paths,
       onProgress: (progress) => send({ type: "progress", progress }),

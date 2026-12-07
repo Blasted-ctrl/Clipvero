@@ -111,6 +111,16 @@ await page.getByRole("heading", { name: "Clips" }).waitFor({ timeout: 60_000 });
 console.log("Plan:", await page.locator("main strong").first().textContent());
 await page.screenshot({ path: join(dir, "planned.png") });
 
+// A built-in sound and the formula card, placed at the playhead.
+await page.getByRole("button", { name: "Add sound here" }).click();
+await page.getByLabel(/^Sound at/).selectOption({ label: "Thud (built-in)" });
+await page.getByRole("button", { name: "Add", exact: true }).click();
+await page.getByText("Your sounds").waitFor();
+await page.getByRole("button", { name: "Add picture here" }).click();
+await page.getByRole("button", { name: "Add", exact: true }).click();
+await page.getByText("Your pictures").waitFor();
+await page.screenshot({ path: join(dir, "extras.png") });
+
 await page.getByRole("button", { name: "Add animation here" }).click();
 await page
   .getByLabel(/what should it show/)

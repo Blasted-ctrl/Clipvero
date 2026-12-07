@@ -169,6 +169,42 @@ export const introSchema = z.object({
 });
 export type Intro = z.infer<typeof introSchema>;
 
+export const formulaIds = ["dot-product"] as const;
+export type FormulaId = (typeof formulaIds)[number];
+
+/** A sound from the creator's library, played at a source second. */
+export const soundSchema = z.object({
+  at: z.number().min(0),
+  /** Media key of the sound file. */
+  key: z.string().min(1),
+  name: z.string().max(80).default(""),
+  volume: z.number().min(0).max(2).default(1),
+});
+export type Sound = z.infer<typeof soundSchema>;
+
+/**
+ * A picture over the screen for a stretch of source time: an image from the
+ * library or a built-in formula card, with an optional caption. It sits on
+ * the right, where Studio's Explorer panel is, so the script stays visible.
+ */
+export const overlaySchema = z.object({
+  from: z.number().min(0),
+  to: z.number().min(0),
+  /** Media key of an image, or null for a built-in formula card. */
+  image: z.string().nullable().default(null),
+  formula: z.enum(formulaIds).nullable().default(null),
+  caption: z.string().max(120).default(""),
+});
+export type Overlay = z.infer<typeof overlaySchema>;
+
+/** A background track from the library, looped under the whole edit. */
+export const musicSchema = z.object({
+  key: z.string().min(1),
+  name: z.string().max(80).default(""),
+  volume: z.number().min(0).max(1).default(0.08),
+});
+export type Music = z.infer<typeof musicSchema>;
+
 export const editPlanSchema = z.object({
   version: z.literal(1),
   style: z.enum(styleIds),
@@ -180,6 +216,9 @@ export const editPlanSchema = z.object({
   intro: introSchema.nullable(),
   clips: z.array(clipSchema).max(2000),
   sfx: z.boolean(),
+  music: musicSchema.nullable().default(null),
+  sounds: z.array(soundSchema).max(500).default([]),
+  overlays: z.array(overlaySchema).max(200).default([]),
   /** Set when the target length could not be met without cutting speech. */
   note: z.string().nullable(),
 });
@@ -198,6 +237,9 @@ export type PlanOptions = {
   intro?: Intro | null;
   /** Turn off animation slots for idle talking, keeping markers only. */
   autoAnimations?: boolean;
+  music?: Music | null;
+  sounds?: Sound[];
+  overlays?: Overlay[];
   /**
    * Source spans to leave out whatever was said, as [from, to] seconds: a
    * take that went wrong, broken code later fixed on camera.
@@ -498,6 +540,9 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     intro: options.intro ?? null,
     clips: withMarkers,
     sfx: style.sfx,
+    music: options.music ?? null,
+    sounds: options.sounds ?? [],
+    overlays: options.overlays ?? [],
     note: null,
   };
   return options.targetSeconds
@@ -533,21 +578,81 @@ function screenClips(
     const zoom = style.zoom
       ? shotZoom(signals, style, shots, (cuts[i] + cuts[i + 1]) / 2)
       : null;
-    const last = out[out.length - 1];
-    if (
-      last &&
-      JSON.stringify(last.visual) === JSON.stringify({ type: "screen", zoom })
-    ) {
-      last.to = round(cuts[i + 1]);
-      continue;
+    const parts: [number, number, Box | null][] = zoom
+      ? typingSpans(signals, cuts[i], cuts[i + 1]).map(([a, b, on]) => [
+          a,
+          b,
+          on ? zoom : null,
+        ])
+      : [[cuts[i], cuts[i + 1], null]];
+    for (const [a, b, z] of parts) {
+      const last = out[out.length - 1];
+      if (
+        last &&
+        JSON.stringify(last.visual) ===
+          JSON.stringify({ type: "screen", zoom: z })
+      ) {
+        last.to = round(b);
+        continue;
+      }
+      out.push({
+        from: round(a),
+        to: round(b),
+        speed: span.speed,
+        reason: span.reason,
+        visual: { type: "screen", zoom: z },
+      });
     }
-    out.push({
-      from: round(cuts[i]),
-      to: round(cuts[i + 1]),
-      speed: span.speed,
-      reason: span.reason,
-      visual: { type: "screen", zoom },
-    });
+  }
+  return out;
+}
+
+/** Seconds the zoom holds after the last keystroke before easing out. */
+const ZOOM_HOLD = 5;
+
+/**
+ * Splits [from, to) into zoomed and full-frame parts: zoomed from just
+ * before typing starts until ZOOM_HOLD seconds after it stops. Talking over
+ * code without typing goes back to the whole screen, and zoomed footage of a
+ * 720p recording is soft, so it should not stay up longer than it helps.
+ * Parts under MIN_SHOT seconds join their neighbour so the camera does not
+ * pump in and out.
+ */
+export function typingSpans(
+  signals: Signals,
+  from: number,
+  to: number,
+): [number, number, boolean][] {
+  const { fps } = signals.video;
+  const work = workSamples(signals);
+  const on: [number, number][] = [];
+  for (let i = Math.floor(from * fps); i < Math.ceil(to * fps); i++) {
+    if (!work[i]) continue;
+    const a = Math.max(from, i / fps - 0.5),
+      b = Math.min(to, i / fps + ZOOM_HOLD);
+    const last = on[on.length - 1];
+    if (last && a <= last[1] + MIN_SHOT) last[1] = Math.max(last[1], b);
+    else on.push([a, b]);
+  }
+  const spans: [number, number, boolean][] = [];
+  let at = from;
+  for (const [a, b] of on) {
+    if (a - at >= MIN_SHOT) spans.push([at, a, false]);
+    else if (spans.length) spans[spans.length - 1][1] = a;
+    else if (a > at) spans.push([at, a, true]);
+    spans.push([a, b, true]);
+    at = b;
+  }
+  if (to - at >= MIN_SHOT || !spans.length) spans.push([at, to, false]);
+  else spans[spans.length - 1][1] = to;
+  // Join neighbours that ended up the same, and drop short zoomed islands.
+  const out: [number, number, boolean][] = [];
+  for (const span of spans) {
+    if (span[1] - span[0] <= 0) continue;
+    const z = span[2] && span[1] - span[0] >= MIN_SHOT - 1;
+    const last = out[out.length - 1];
+    if (last && last[2] === z) last[1] = span[1];
+    else out.push([span[0], span[1], z]);
   }
   return out;
 }
@@ -683,7 +788,10 @@ const round = (n: number) => Math.round(n * 100) / 100;
 /** Output frame size: the source's aspect ratio at 1080 lines, even sizes. */
 export function outputSize(plan: EditPlan) {
   const { width, height } = plan.source;
-  const h = Math.min(1080, height - (height % 2));
+  // At least 1080 lines: zoomed code from a 720p recording is upscaled in
+  // the browser before encoding, and YouTube gives 1080p uploads far more
+  // bitrate than 720p ones.
+  const h = Math.max(1080, Math.min(2160, height - (height % 2)));
   const w = Math.round((width / height) * h);
   return { width: w - (w % 2), height: h };
 }
@@ -703,4 +811,48 @@ export function sourceTimeAt(plan: EditPlan, frame: number): number | null {
   }
   const last = plan.clips[plan.clips.length - 1];
   return last ? last.to : null;
+}
+
+/**
+ * The output frame where a source second plays, or null when that second
+ * was cut. Sounds and overlays are stored in source time so they stay put
+ * when the edit is planned again with another style.
+ */
+export function outputFrameAt(plan: EditPlan, t: number): number | null {
+  let at = introFrames(plan.intro);
+  for (const clip of plan.clips) {
+    const frames = clipFrames(clip);
+    if (t >= clip.from && t < clip.to)
+      return at + Math.round(((t - clip.from) / clip.speed) * FPS);
+    at += frames;
+  }
+  return null;
+}
+
+/**
+ * The output frames that show source seconds [from, to): from the first kept
+ * moment to the last, so a cut inside the span shortens it rather than
+ * hiding it. Null when all of it was cut.
+ */
+export function outputSpan(
+  plan: EditPlan,
+  from: number,
+  to: number,
+): [number, number] | null {
+  let at = introFrames(plan.intro);
+  let start: number | null = null,
+    end: number | null = null;
+  for (const clip of plan.clips) {
+    const frames = clipFrames(clip);
+    const a = Math.max(from, clip.from),
+      b = Math.min(to, clip.to);
+    if (a < b) {
+      const s = at + Math.round(((a - clip.from) / clip.speed) * FPS);
+      const e = at + Math.round(((b - clip.from) / clip.speed) * FPS);
+      if (start === null) start = s;
+      end = e;
+    }
+    at += frames;
+  }
+  return start !== null && end !== null && end > start ? [start, end] : null;
 }

@@ -15,5 +15,10 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("render-event", handler);
   },
   reveal: (path) => ipcRenderer.invoke("reveal", path),
+  libraryList: () => ipcRenderer.invoke("library-list"),
+  libraryAdd: (kind) => ipcRenderer.invoke("library-add", kind),
+  libraryUpdate: (id, change) =>
+    ipcRenderer.invoke("library-update", id, change),
+  libraryRemove: (id) => ipcRenderer.invoke("library-remove", id),
 };
 contextBridge.exposeInMainWorld("clipvero", api);
