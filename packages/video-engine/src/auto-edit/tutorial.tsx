@@ -12,7 +12,9 @@ import {
 } from "remotion";
 import type { MediaMap } from "../composition";
 import { sfxId, type SfxName } from "../sfx";
+import { logicConceptIds, type LogicConceptId } from "./concepts";
 import { DotProductScene } from "./dot-product";
+import { LogicScene, ReferenceLayout } from "./logic";
 import { OverlayCard } from "./overlay";
 import {
   clipFrames,
@@ -213,14 +215,19 @@ function NoteCard({
   );
 }
 
+const isLogic = (concept: string): concept is LogicConceptId =>
+  (logicConceptIds as readonly string[]).includes(concept);
+
 function AnimationClip({
   clip,
   source,
   frames,
+  media,
 }: {
   clip: Clip;
   source: string;
   frames: number;
+  media: MediaMap;
 }) {
   const frame = useCurrentFrame();
   if (clip.visual.type !== "animation") return null;
@@ -231,6 +238,16 @@ function AnimationClip({
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
   const { concept, title, description } = clip.visual;
+  const image = clip.visual.image ? media[clip.visual.image]?.src : undefined;
+  // Same clip, same seed: preview and render match, neighbours differ.
+  const seed = Math.round(clip.from * 10);
+  const scene = isLogic(concept) ? (
+    <LogicScene concept={concept} seed={seed} />
+  ) : concept === "dot-product" ? (
+    <DotProductScene title={title || "Dot product"} />
+  ) : (
+    <NoteCard title={title} description={description} />
+  );
   return (
     <AbsoluteFill style={{ background: "black" }}>
       {/* The creator keeps talking; only the picture is replaced. */}
@@ -240,10 +257,10 @@ function AnimationClip({
         trimAfter={Math.round(clip.to * FPS)}
       />
       <AbsoluteFill style={{ opacity }}>
-        {concept === "dot-product" ? (
-          <DotProductScene title={title || "Dot product"} />
+        {image ? (
+          <ReferenceLayout image={image}>{scene}</ReferenceLayout>
         ) : (
-          <NoteCard title={title} description={description} />
+          scene
         )}
       </AbsoluteFill>
     </AbsoluteFill>
@@ -393,7 +410,12 @@ export function TutorialComposition({ plan, source, media }: TutorialProps) {
           {clip.visual.type === "screen" ? (
             <ScreenClip clip={clip} source={source} prevZoom={prevZoom} />
           ) : (
-            <AnimationClip clip={clip} source={source} frames={frames} />
+            <AnimationClip
+              clip={clip}
+              source={source}
+              frames={frames}
+              media={media}
+            />
           )}
         </Sequence>
       ))}

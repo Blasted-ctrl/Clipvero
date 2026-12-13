@@ -8,6 +8,10 @@
  *   pnpm autoedit recording.mp4 --cut 610-742      (leave out a source span, seconds)
  *   pnpm autoedit recording.mp4 --music song.mp3:0.08 --sound "754.2:boom.wav"
  *   pnpm autoedit recording.mp4 --picture "300-330:formula:Dot product" --picture "400-410:diagram.png"
+ *   pnpm autoedit a.mp4 b.mp4 --style logic --obs-log "obs.txt" --transcript joined.srt
+ *       (logic series: cuts OBS scene switches, picks text-free animations from speech)
+ *   pnpm autoedit recording.mp4 --style logic --visual "300-312:analog-wave:scope.jpg"
+ *       (that span becomes an animation, with a reference picture above it)
  *   pnpm autoedit recording.mp4 --plan-only          (writes the plan, no render)
  *   pnpm autoedit recording.mp4 --plan edited.json   (renders an edited plan)
  *
@@ -18,7 +22,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  conceptIds,
   editPlanSchema,
+  obsSwitchTimes,
+  parseTranscript,
+  type ConceptId,
   introSchema,
   planEdit,
   planSeconds,
@@ -31,6 +39,7 @@ import {
 import {
   joinRecordings,
   measureSignals,
+  probeSource,
 } from "../src/server/auto-edit/signals";
 import { renderTutorial } from "../src/server/auto-edit/render";
 
@@ -51,6 +60,9 @@ const { values, positionals } = parseArgs({
     music: { type: "string" },
     sound: { type: "string", multiple: true },
     picture: { type: "string", multiple: true },
+    visual: { type: "string", multiple: true },
+    transcript: { type: "string" },
+    "obs-log": { type: "string" },
     out: { type: "string" },
     plan: { type: "string" },
     "plan-only": { type: "boolean", default: false },
@@ -92,6 +104,27 @@ const images: Record<string, string> = Object.fromEntries(
   (values["intro-image"] ?? []).map((path, i) => [`intro-${i}`, path]),
 );
 if (values["intro-video"]) images["intro-video"] = values["intro-video"];
+(values.visual ?? []).forEach((v, i) => {
+  const match = v.match(
+    /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?):([a-z-]+)(?::(.+))?$/,
+  );
+  if (!match || Number(match[2]) <= Number(match[1]))
+    fail(
+      `--visual "${v}" should look like "300-312:clock" or "300-312:analog-wave:scope.jpg".`,
+    );
+  if (!conceptIds.includes(match[3] as ConceptId))
+    fail(
+      `--visual: "${match[3]}" is not an animation. Pick one of ${conceptIds.join(", ")}.`,
+    );
+  if (match[4]) images[`visual-${i}`] = match[4];
+  markers.push({
+    at: Number(match[1]),
+    seconds: Number(match[2]) - Number(match[1]),
+    description: match[3],
+    concept: match[3] as ConceptId,
+    image: match[4] ? `visual-${i}` : null,
+  });
+});
 
 // Music, sounds and pictures, all in source seconds.
 let music = null as { key: string; name: string; volume: number } | null;
@@ -154,7 +187,27 @@ if (values.plan) {
   console.log(
     `Measured ${signals.duration.toFixed(1)} s in ${((Date.now() - started) / 1000).toFixed(1)} s.`,
   );
+  const transcript = values.transcript
+    ? parseTranscript(await readFile(values.transcript, "utf8"))
+    : undefined;
+  if (transcript) console.log(`Transcript: ${transcript.length} segments.`);
+  // OBS logs each recording's scene switches; joined recordings add up.
+  let switchTimes: number[] | undefined;
+  if (values["obs-log"]) {
+    const log = await readFile(values["obs-log"], "utf8");
+    switchTimes = [];
+    let offset = 0;
+    for (const file of positionals) {
+      const { duration } = await probeSource(file);
+      for (const t of obsSwitchTimes(log, { file, duration }))
+        if (t < duration) switchTimes.push(offset + t);
+      offset += duration;
+    }
+    console.log(`OBS log: ${switchTimes.length} scene switches.`);
+  }
   plan = planEdit(signals, {
+    transcript,
+    switchTimes,
     style: values.style as StyleId,
     targetSeconds: values.target ? Number(values.target) : undefined,
     topic: values.topic,
@@ -190,6 +243,13 @@ console.log(
       .map(([k, v]) => `${v} ${k}`)
       .join(", "),
 );
+if (plan.switches.length)
+  console.log(
+    `Cut ${plan.switches.length} scene switches: ` +
+      plan.switches
+        .map(([a, b]) => `${a.toFixed(1)}-${b.toFixed(1)}`)
+        .join(", "),
+  );
 if (plan.note) console.log(plan.note);
 console.log(`Plan written to ${planPath}`);
 if (values["plan-only"]) process.exit(0);

@@ -3,6 +3,10 @@ import { test } from "node:test";
 import {
   applyMarkers,
   editPlanSchema,
+  logicConceptFor,
+  obsSwitchTimes,
+  parseTranscript,
+  sceneSwitchSpans,
   outputFrameAt,
   outputSpan,
   planEdit,
@@ -297,4 +301,210 @@ test("sounds and pictures follow the source time through cuts", () => {
   assert.equal(outputFrameAt(plan, 24), 300 + 60);
   assert.deepEqual(outputSpan(plan, 8, 22), [240, 330]);
   assert.equal(outputSpan(plan, 12, 18), null);
+});
+
+/* Logic series (Verilog, SystemVerilog, digital logic). */
+
+test("speech picks the logic animation, and nothing unrelated is shown", () => {
+  assert.equal(
+    logicConceptFor("so this D flip-flop samples on the rising edge"),
+    "flip-flop",
+  );
+  assert.equal(
+    logicConceptFor("a two to one mux picks one input with the select line"),
+    "mux",
+  );
+  assert.equal(
+    logicConceptFor("an XOR gate is one when the inputs differ"),
+    "gate-xor",
+  );
+  assert.equal(logicConceptFor("NAND is universal"), "gate-nand");
+  assert.equal(
+    logicConceptFor("everything in a computer is just bits, ones and zeros"),
+    "bits",
+  );
+  assert.equal(
+    logicConceptFor("an analog signal is continuous"),
+    "analog-digital",
+  );
+  assert.equal(logicConceptFor("we synthesize it onto the FPGA"), "fpga");
+  assert.equal(
+    logicConceptFor("the full adder passes the carry along"),
+    "adder",
+  );
+  assert.equal(logicConceptFor("alright so let me grab a coffee"), null);
+});
+
+test("idle talk in the logic series gets text-free animations chosen from the transcript", () => {
+  const s = signals(80, [[0, 70]], [[0, 10]]);
+  const plan = planEdit(s, {
+    style: "logic",
+    transcript: [
+      {
+        start: 12,
+        end: 30,
+        text: "a flip-flop captures D on the rising edge of the clock",
+      },
+      {
+        start: 30,
+        end: 45,
+        text: "and a flip flop holds it until the next posedge",
+      },
+      {
+        start: 45,
+        end: 70,
+        text: "chain them up and you get a shift register, shifting left each cycle",
+      },
+    ],
+    intro: {
+      title: "My game",
+      subtitle: "",
+      badge: "",
+      video: null,
+      images: [],
+      seconds: 6,
+    },
+  });
+  assert.equal(plan.intro, null, "the game promo never goes on these videos");
+  const animations = plan.clips.filter((c) => c.visual.type === "animation");
+  const concepts = animations.map(
+    (c) => c.visual.type === "animation" && c.visual.concept,
+  );
+  assert.deepEqual(concepts, ["flip-flop", "shift-register"]);
+  for (const c of animations)
+    if (c.visual.type === "animation") {
+      assert.equal(c.visual.title, "");
+      assert.equal(c.visual.description, "");
+    }
+  // Nothing spoken was lost.
+  const kept = plan.clips.reduce((n, c) => n + (c.to - c.from), 0);
+  assert.ok(kept > 69);
+});
+
+test("with nothing that fits, the screen stays up instead of a random animation", () => {
+  const plan = planEdit(signals(40, [[0, 35]], [[0, 5]]), {
+    style: "logic",
+    transcript: [
+      { start: 0, end: 35, text: "okay give me a second, I lost my place" },
+    ],
+  });
+  assert.ok(plan.clips.every((c) => c.visual.type === "screen"));
+});
+
+test("an OBS scene switch is cut from the first movement to the settled new scene", () => {
+  const s = signals(60, [[0, 60]], []);
+  const fps = s.video.fps;
+  // Mouse heads to OBS from 19.0 s, the scene switches at 20 s with a fade.
+  for (let i = 19 * fps; i < 20 * fps; i++) {
+    s.video.activity[i] = 0.001;
+    s.video.boxes[i] = { x: 0.8, y: 0.9, w: 0.05, h: 0.05 };
+  }
+  s.video.activity[20 * fps] = 0.7;
+  s.video.activity[20 * fps + 1] = 0.4;
+  s.video.bottom = s.video.activity.map(() => 0);
+  s.video.bottom[20 * fps] = 0.9;
+  s.video.boxes[20 * fps] = { x: 0, y: 0, w: 1, h: 1 };
+  const spans = sceneSwitchSpans(s);
+  assert.equal(spans.length, 1);
+  const [from, to] = spans[0];
+  assert.ok(from <= 19 && from > 18.4, `starts at ${from}`);
+  assert.ok(to >= 20.5 && to < 21.5, `ends at ${to}`);
+  const plan = planEdit(s, { style: "logic" });
+  assert.deepEqual(plan.switches, spans);
+  for (let t = 19; t < 20.6; t += 0.1)
+    assert.equal(outputFrameAt(plan, t), null);
+  // Switching windows inside the capture (the taskbar stays) is not one.
+  const windows = structuredClone(s);
+  windows.video.bottom = windows.video.activity.map(() => 0.02);
+  assert.deepEqual(sceneSwitchSpans(windows), []);
+  // A playtest or simulation that keeps moving is not a switch.
+  const busy = signals(
+    30,
+    [[0, 30]],
+    [[0, 30]],
+    { x: 0, y: 0, w: 1, h: 1 },
+    0.5,
+  );
+  assert.deepEqual(sceneSwitchSpans(busy), []);
+});
+
+test("scene switches are read from the OBS log for the right recording", () => {
+  const log = [
+    "20:40:01.000: ==== Recording Start ===============================================",
+    "20:40:01.002: [ffmpeg muxer: 'adv_file_output'] Writing file 'C:/Videos/2026-12-06 20-40-00.mp4'...",
+    "20:41:00.000: User switched to scene 'Notes'",
+    "20:42:00.000: ==== Recording Stop ================================================",
+    "20:49:19.500: ==== Recording Start ===============================================",
+    "20:49:19.502: [ffmpeg muxer: 'adv_file_output'] Writing file 'C:/Videos/2026-12-06 20-49-19.mp4'...",
+    "20:50:04.250: User switched to scene 'Notes'",
+    "20:51:10.500: Switched to scene 'Desktop'",
+    "20:53:00.000: ==== Recording Stop ================================================",
+  ].join("\n");
+  assert.deepEqual(
+    obsSwitchTimes(log, { file: "D:/x/2026-12-06 20-49-19.mp4" }),
+    [44.75, 111],
+  );
+  assert.deepEqual(obsSwitchTimes(log, { duration: 118.5 }), [59]);
+  assert.throws(() => obsSwitchTimes(log, { file: "other.mp4" }));
+  // Past midnight.
+  const late =
+    "23:59:50.000: ==== Recording Start ====\n00:00:10.000: Switched to scene 'B'\n";
+  assert.deepEqual(obsSwitchTimes(late, {}), [20]);
+});
+
+test("transcripts are read from Whisper JSON and SRT", () => {
+  assert.deepEqual(
+    parseTranscript('{"segments":[{"start":1,"end":2.5,"text":" hi "}]}'),
+    [{ start: 1, end: 2.5, text: "hi" }],
+  );
+  assert.deepEqual(
+    parseTranscript(
+      "1\n00:00:01,000 --> 00:00:02,500\nthe clock\n\n2\n00:01:00.000 --> 00:01:01.000\nedge\n",
+    ),
+    [
+      { start: 1, end: 2.5, text: "the clock" },
+      { start: 60, end: 61, text: "edge" },
+    ],
+  );
+});
+
+test("a marker in the logic series takes a reference picture and no text", () => {
+  const plan = planEdit(lesson(), {
+    style: "logic",
+    markers: [
+      {
+        at: 20,
+        seconds: 5,
+        description: "analog oscilloscope",
+        concept: "analog-wave",
+        image: "scope",
+      },
+    ],
+  });
+  const clip = plan.clips.find((c) => c.reason === "marker")!;
+  assert.deepEqual(clip.visual, {
+    type: "animation",
+    concept: "analog-wave",
+    title: "",
+    description: "",
+    image: "scope",
+  });
+});
+
+test("a screen that just came up (notes after a switch) shows before an animation covers it", () => {
+  const s = signals(60, [[0, 60]], [[0, 10]]);
+  s.video.activity[20 * s.video.fps] = 0.7;
+  s.video.boxes[20 * s.video.fps] = { x: 0, y: 0, w: 1, h: 1 };
+  const plan = planEdit(s, {
+    style: "logic",
+    transcript: [
+      { start: 0, end: 60, text: "the clock period and the clock frequency" },
+    ],
+  });
+  const first = plan.clips.find(
+    (c) => c.visual.type === "animation" && c.from >= 20,
+  )!;
+  assert.ok(first.from >= 26 - 0.01, `animation starts at ${first.from}`);
+  const before = plan.clips.filter((c) => c.from >= 20 && c.to <= first.from);
+  assert.ok(before.length && before.every((c) => c.visual.type === "screen"));
 });

@@ -4,6 +4,9 @@ import { Player, type PlayerRef } from "@remotion/player";
 import {
   clipFrames,
   conceptFor,
+  logicConceptFor,
+  logicConceptIds,
+  type LogicConceptId,
   FPS,
   introFrames,
   outputSize,
@@ -66,9 +69,12 @@ function App() {
   } | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [adding, setAdding] = useState<{ at: number; text: string } | null>(
-    null,
-  );
+  const [adding, setAdding] = useState<{
+    at: number;
+    text: string;
+    concept?: LogicConceptId;
+    image?: string;
+  } | null>(null);
   const [render, setRender] = useState<RenderState>({ status: "idle" });
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [music, setMusic] = useState<Music | null>(null);
@@ -190,6 +196,17 @@ function App() {
   function toggleAnimation(clip: Clip): Clip {
     if (clip.visual.type === "animation")
       return { ...clip, visual: { type: "screen", zoom: null } };
+    if (styles[style].library === "logic")
+      return {
+        ...clip,
+        speed: 1,
+        visual: {
+          type: "animation",
+          concept: logicConceptFor(topic) ?? "bits",
+          title: "",
+          description: "",
+        },
+      };
     const title = topic.trim() || "Key idea";
     return {
       ...clip,
@@ -209,7 +226,11 @@ function App() {
     const at = sourceTimeAt(plan, player.current.getCurrentFrame());
     if (at === null)
       return setError("Move past the intro to add an animation.");
-    setAdding({ at, text: "" });
+    setAdding(
+      styles[style].library === "logic"
+        ? { at, text: "", concept: logicConceptFor(topic) ?? "bits" }
+        : { at, text: "" },
+    );
   }
 
   function startPlacing(kind: "sound" | "image") {
@@ -267,10 +288,15 @@ function App() {
   }
 
   async function confirmAdding() {
-    if (!adding?.text.trim()) return;
+    if (!adding || (!adding.text.trim() && !adding.concept)) return;
     const next = [
       ...markers,
-      { at: adding.at, description: adding.text.trim() },
+      {
+        at: adding.at,
+        description: adding.text.trim() || adding.concept || "",
+        concept: adding.concept,
+        image: adding.image || null,
+      },
     ];
     setMarkers(next);
     setAdding(null);
@@ -383,41 +409,45 @@ function App() {
           onChange={(e) => setTarget(e.target.value)}
         />
 
-        <label htmlFor="intro">Intro plug for your game (optional)</label>
-        <input
-          id="intro"
-          placeholder="Game name"
-          value={introTitle}
-          onChange={(e) => setIntroTitle(e.target.value)}
-        />
-        <input
-          aria-label="Intro tag"
-          placeholder="NEW GAME · FREE TO PLAY"
-          style={{ marginTop: 6 }}
-          value={introBadge}
-          onChange={(e) => setIntroBadge(e.target.value)}
-        />
-        <input
-          aria-label="Intro message"
-          placeholder="If you enjoy what I do, please try my new game. It's free!"
-          style={{ marginTop: 6 }}
-          value={introSubtitle}
-          onChange={(e) => setIntroSubtitle(e.target.value)}
-        />
-        <button
-          style={{ marginTop: 6, width: "100%" }}
-          onClick={async () => setGameplay(await api.pickGameplay())}
-        >
-          {gameplay ? "Gameplay clip chosen" : "Add gameplay clip"}
-        </button>
-        <button
-          style={{ marginTop: 6, width: "100%" }}
-          onClick={async () => setImages(await api.pickImages())}
-        >
-          {images.length
-            ? `${images.length} screenshot(s) chosen`
-            : "Add screenshots"}
-        </button>
+        {styles[style].intro !== false ? (
+          <>
+            <label htmlFor="intro">Intro plug for your game (optional)</label>
+            <input
+              id="intro"
+              placeholder="Game name"
+              value={introTitle}
+              onChange={(e) => setIntroTitle(e.target.value)}
+            />
+            <input
+              aria-label="Intro tag"
+              placeholder="NEW GAME · FREE TO PLAY"
+              style={{ marginTop: 6 }}
+              value={introBadge}
+              onChange={(e) => setIntroBadge(e.target.value)}
+            />
+            <input
+              aria-label="Intro message"
+              placeholder="If you enjoy what I do, please try my new game. It's free!"
+              style={{ marginTop: 6 }}
+              value={introSubtitle}
+              onChange={(e) => setIntroSubtitle(e.target.value)}
+            />
+            <button
+              style={{ marginTop: 6, width: "100%" }}
+              onClick={async () => setGameplay(await api.pickGameplay())}
+            >
+              {gameplay ? "Gameplay clip chosen" : "Add gameplay clip"}
+            </button>
+            <button
+              style={{ marginTop: 6, width: "100%" }}
+              onClick={async () => setImages(await api.pickImages())}
+            >
+              {images.length
+                ? `${images.length} screenshot(s) chosen`
+                : "Add screenshots"}
+            </button>
+          </>
+        ) : null}
 
         <label>Library: music, sounds and images</label>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -775,20 +805,65 @@ function App() {
                   marginBottom: 12,
                 }}
               >
-                <label htmlFor="anim">
-                  Animation at {clock(adding.at)} of the recording: what should
-                  it show?
-                </label>
-                <input
-                  id="anim"
-                  autoFocus
-                  placeholder="Dot product: NPC checks if the player is in front"
-                  value={adding.text}
-                  onChange={(e) =>
-                    setAdding({ ...adding, text: e.target.value })
-                  }
-                  onKeyDown={(e) => e.key === "Enter" && confirmAdding()}
-                />
+                {adding.concept ? (
+                  <>
+                    <label htmlFor="anim-pick">
+                      Animation at {clock(adding.at)} of the recording
+                    </label>
+                    <select
+                      id="anim-pick"
+                      value={adding.concept}
+                      onChange={(e) =>
+                        setAdding({
+                          ...adding,
+                          concept: e.target.value as LogicConceptId,
+                        })
+                      }
+                    >
+                      {logicConceptIds.map((id) => (
+                        <option key={id} value={id}>
+                          {id.replace(/-/g, " ")}
+                        </option>
+                      ))}
+                    </select>
+                    <label htmlFor="anim-image">
+                      Reference picture above it (optional)
+                    </label>
+                    <select
+                      id="anim-image"
+                      value={adding.image ?? ""}
+                      onChange={(e) =>
+                        setAdding({ ...adding, image: e.target.value })
+                      }
+                    >
+                      <option value="">None</option>
+                      {library
+                        .filter((i) => i.kind === "image")
+                        .map((i) => (
+                          <option key={i.key} value={i.key}>
+                            {i.name}
+                          </option>
+                        ))}
+                    </select>
+                  </>
+                ) : (
+                  <label htmlFor="anim">
+                    Animation at {clock(adding.at)} of the recording: what
+                    should it show?
+                  </label>
+                )}
+                {adding.concept ? null : (
+                  <input
+                    id="anim"
+                    autoFocus
+                    placeholder="Dot product: NPC checks if the player is in front"
+                    value={adding.text}
+                    onChange={(e) =>
+                      setAdding({ ...adding, text: e.target.value })
+                    }
+                    onKeyDown={(e) => e.key === "Enter" && confirmAdding()}
+                  />
+                )}
                 <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                   <button className="primary" onClick={confirmAdding}>
                     Add

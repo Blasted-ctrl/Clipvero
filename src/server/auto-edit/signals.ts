@@ -24,6 +24,8 @@ const HOP = 0.05;
 const VIDEO_FPS = 4;
 const THUMB_W = 320;
 const THUMB_H = 180;
+/** Share of the frame height, from the bottom, measured on its own. */
+const BOTTOM_BAND = 0.06;
 /** A grey level change smaller than this is compression noise, not change. */
 const PIXEL_DELTA = 18;
 
@@ -148,6 +150,10 @@ export async function measureScreen(path: string) {
   const activity: number[] = [];
   const boxes: (Box | null)[] = [];
   const luma: number[] = [];
+  const bottom: number[] = [];
+  // The bottom band is where the taskbar sits in a desktop capture: switching
+  // windows leaves it alone, switching OBS scenes usually replaces it.
+  const band = Math.round(THUMB_H * BOTTOM_BAND);
   let previous: Buffer | null = null;
   await stream(
     [
@@ -170,10 +176,12 @@ export async function measureScreen(path: string) {
       if (!previous) {
         activity.push(0);
         boxes.push(null);
+        bottom.push(0);
         previous = Buffer.from(frame);
         return;
       }
       let changed = 0,
+        low = 0,
         minX = THUMB_W,
         minY = THUMB_H,
         maxX = -1,
@@ -183,6 +191,7 @@ export async function measureScreen(path: string) {
           const i = y * THUMB_W + x;
           if (Math.abs(frame[i] - previous[i]) > PIXEL_DELTA) {
             changed++;
+            if (y >= THUMB_H - band) low++;
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
@@ -190,6 +199,7 @@ export async function measureScreen(path: string) {
           }
         }
       activity.push(changed / size);
+      bottom.push(Math.round((low / (band * THUMB_W)) * 1000) / 1000);
       boxes.push(
         changed
           ? {
@@ -203,7 +213,7 @@ export async function measureScreen(path: string) {
       previous = Buffer.from(frame);
     },
   );
-  return { fps: VIDEO_FPS, activity, boxes, luma };
+  return { fps: VIDEO_FPS, activity, boxes, luma, bottom };
 }
 
 /** Probes and measures a recording; audio and video are read in parallel. */
