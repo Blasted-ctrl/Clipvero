@@ -116,12 +116,14 @@ export const styles: Record<StyleId, Style> = {
   logic: {
     label: "Logic series",
     description:
-      "For the Verilog and digital logic videos: light cuts, zoom on code, OBS scene switches cut out, and full-screen animations without any text while you talk over a still screen. No game promo.",
+      "For the Verilog and digital logic videos: light cuts, no zoom (notes and code stay whole), OBS scene switches cut out, and full-screen animations without any text while you talk over a still screen. No game promo.",
     minSilence: 3,
     pad: 0.4,
     workSpeed: 2,
     maxWork: 60,
-    zoom: true,
+    // The owner writes notes across a tablet page and scrolls: a fixed zoom
+    // cropped most of them (Dec 13), so this series keeps the whole screen.
+    zoom: false,
     maxZoom: 2,
     idleForAnimation: 6,
     sfx: false,
