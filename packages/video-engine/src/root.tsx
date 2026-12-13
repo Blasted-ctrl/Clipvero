@@ -21,6 +21,7 @@ const emptyPlan: EditPlan = {
   music: null,
   sounds: [],
   overlays: [],
+  switches: [],
   note: null,
 };
 function Root() {

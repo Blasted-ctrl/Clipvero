@@ -16,6 +16,17 @@
  * - silent  + screen idle       -> cut
  */
 import { z } from "zod";
+import {
+  logicConceptFor,
+  logicConceptIds,
+  spokenBetween,
+  type LogicConceptId,
+  type TranscriptSegment,
+} from "./concepts";
+import { sceneSwitchSpans } from "./switches";
+
+export * from "./concepts";
+export { sceneSwitchSpans, obsSwitchTimes } from "./switches";
 
 export const FPS = 30;
 
@@ -40,10 +51,21 @@ export type Signals = {
     activity: number[];
     boxes: (Box | null)[];
     luma?: number[];
+    /**
+     * Share of pixels that changed in the bottom 6% of the frame (where a
+     * desktop capture shows the taskbar), per sample (optional).
+     */
+    bottom?: number[];
   };
 };
 
-export const styleIds = ["light", "minimal", "standard", "punchy"] as const;
+export const styleIds = [
+  "light",
+  "logic",
+  "minimal",
+  "standard",
+  "punchy",
+] as const;
 export type StyleId = (typeof styleIds)[number];
 
 export type Style = {
@@ -65,6 +87,16 @@ export type Style = {
   idleForAnimation: number;
   /** Sound effects at zooms and animation cuts. */
   sfx: boolean;
+  /**
+   * Which animations idle talking gets: "general" (the topic's animation or
+   * a note card) or "logic" (the text-free digital logic set, chosen from
+   * what is said; when nothing fits, the screen stays up).
+   */
+  library?: "general" | "logic";
+  /** False drops any intro (the game promo belongs to the Luau videos only). */
+  intro?: boolean;
+  /** Find OBS scene switches and cut each one from start to end. */
+  cutSwitches?: boolean;
 };
 
 export const styles: Record<StyleId, Style> = {
@@ -80,6 +112,22 @@ export const styles: Record<StyleId, Style> = {
     maxZoom: 2,
     idleForAnimation: Number.POSITIVE_INFINITY,
     sfx: false,
+  },
+  logic: {
+    label: "Logic series",
+    description:
+      "For the Verilog and digital logic videos: light cuts, zoom on code, OBS scene switches cut out, and full-screen animations without any text while you talk over a still screen. No game promo.",
+    minSilence: 3,
+    pad: 0.4,
+    workSpeed: 2,
+    maxWork: 60,
+    zoom: true,
+    maxZoom: 2,
+    idleForAnimation: 6,
+    sfx: false,
+    library: "logic",
+    intro: false,
+    cutSwitches: true,
   },
   minimal: {
     label: "Minimal",
@@ -122,7 +170,7 @@ export const styles: Record<StyleId, Style> = {
   },
 };
 
-export const conceptIds = ["dot-product", "note"] as const;
+export const conceptIds = ["dot-product", "note", ...logicConceptIds] as const;
 export type ConceptId = (typeof conceptIds)[number];
 
 /** Picks a built-in animation for a topic; anything unknown gets a note card. */
@@ -151,6 +199,11 @@ export const clipSchema = z.object({
       concept: z.enum(conceptIds),
       title: z.string().max(80),
       description: z.string().max(400),
+      /**
+       * Media key of a reference picture (a photo of the device being
+       * talked about) shown above the animation, which then runs below it.
+       */
+      image: z.string().nullable().optional(),
     }),
   ]),
 });
@@ -219,12 +272,25 @@ export const editPlanSchema = z.object({
   music: musicSchema.nullable().default(null),
   sounds: z.array(soundSchema).max(500).default([]),
   overlays: z.array(overlaySchema).max(200).default([]),
+  /** OBS scene switches that were cut, as source [from, to] seconds. */
+  switches: z
+    .array(z.tuple([z.number(), z.number()]))
+    .max(1000)
+    .default([]),
   /** Set when the target length could not be met without cutting speech. */
   note: z.string().nullable(),
 });
 export type EditPlan = z.infer<typeof editPlanSchema>;
 
-export type Marker = { at: number; description: string; seconds?: number };
+export type Marker = {
+  at: number;
+  description: string;
+  seconds?: number;
+  /** A specific animation, instead of one chosen from the description. */
+  concept?: ConceptId;
+  /** Media key of a reference picture shown above the animation. */
+  image?: string | null;
+};
 
 export type PlanOptions = {
   style: StyleId;
@@ -245,6 +311,13 @@ export type PlanOptions = {
    * take that went wrong, broken code later fixed on camera.
    */
   cuts?: [number, number][];
+  /** What was said, with source times, used to pick each animation. */
+  transcript?: TranscriptSegment[];
+  /**
+   * Exact OBS scene switch times in source seconds (from the OBS log). Each
+   * is widened to the whole visible switch and cut.
+   */
+  switchTimes?: number[];
 };
 
 const STEP = 0.1; // planning grid, seconds
@@ -500,6 +573,19 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
       );
       continue;
     }
+    if (
+      run.label === "idle-talk" &&
+      autoAnimations &&
+      style.library === "logic"
+    ) {
+      clips.push(
+        ...logicAnimationClips(signals, style, shots, run, {
+          topic,
+          transcript: options.transcript,
+        }),
+      );
+      continue;
+    }
     if (run.label === "idle-talk" && autoAnimations) {
       clips.push({
         from: round(run.from),
@@ -525,9 +611,16 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
     );
   }
 
+  const switches = style.cutSwitches
+    ? sceneSwitchSpans(signals, options.switchTimes ?? [])
+    : (options.switchTimes ?? []).length
+      ? sceneSwitchSpans(signals, options.switchTimes ?? [], {
+          onlyGiven: true,
+        })
+      : [];
   const withMarkers = removeSpans(
-    applyMarkers(clips, options.markers ?? []),
-    options.cuts ?? [],
+    applyMarkers(clips, options.markers ?? [], style),
+    [...(options.cuts ?? []), ...switches],
   );
   const plan: EditPlan = {
     version: 1,
@@ -537,12 +630,13 @@ export function planEdit(signals: Signals, options: PlanOptions): EditPlan {
       width: signals.width,
       height: signals.height,
     },
-    intro: options.intro ?? null,
+    intro: style.intro === false ? null : (options.intro ?? null),
     clips: withMarkers,
     sfx: style.sfx,
     music: options.music ?? null,
     sounds: options.sounds ?? [],
     overlays: options.overlays ?? [],
+    switches,
     note: null,
   };
   return options.targetSeconds
@@ -673,6 +767,109 @@ function shotZoom(
   );
 }
 
+/** Longest stretch one animation covers before the next part is chosen. */
+const ANIMATION_PART = 15;
+/** Seconds a newly shown screen stays up before an animation may cover it. */
+const SHOW_NEW = 6;
+
+/**
+ * Talking over a still screen in the logic series: the stretch is split into
+ * parts of about ANIMATION_PART seconds, and each part shows the animation
+ * that fits what was said in it (and just before it). A part where nothing
+ * fits carries on the animation before it; with nothing before it, the
+ * screen stays up. Without a transcript the video's topic decides.
+ * Neighbouring parts with the same animation are joined.
+ */
+function logicAnimationClips(
+  signals: Signals,
+  style: Style,
+  shots: number[],
+  run: Run,
+  context: { topic: string; transcript?: TranscriptSegment[] },
+): Clip[] {
+  // A change of screen inside the stretch splits it, so the new screen gets
+  // its moment too.
+  const inside = shots.find((t) => t > run.from + 0.5 && t < run.to - 0.5);
+  if (inside !== undefined)
+    return [
+      ...logicAnimationClips(
+        signals,
+        style,
+        shots,
+        { ...run, to: inside },
+        context,
+      ),
+      ...logicAnimationClips(
+        signals,
+        style,
+        shots,
+        { ...run, from: inside },
+        context,
+      ),
+    ];
+  const out: Clip[] = [];
+  // Whatever just came on screen (notes after a scene switch, a new file, a
+  // diagram) stays visible for SHOW_NEW seconds before it can be covered.
+  const lastShot = [...shots]
+    .reverse()
+    .find((t) => t > 0 && t <= run.from + SHOW_NEW);
+  if (lastShot !== undefined && lastShot + SHOW_NEW > run.from) {
+    const until = Math.min(run.to, lastShot + SHOW_NEW);
+    const rest = run.to - until >= style.idleForAnimation ? until : run.to;
+    out.push(
+      ...screenClips(signals, style, shots, {
+        from: run.from,
+        to: rest,
+        speed: 1,
+        reason: "talking",
+      }),
+    );
+    if (rest >= run.to) return out;
+    run = { ...run, from: rest };
+  }
+  const length = run.to - run.from;
+  const parts =
+    length > ANIMATION_PART + 5 ? Math.round(length / ANIMATION_PART) : 1;
+  let previous: LogicConceptId | null = null;
+  for (let k = 0; k < parts; k++) {
+    const from = run.from + (length * k) / parts,
+      to = run.from + (length * (k + 1)) / parts;
+    const concept: LogicConceptId | null = context.transcript
+      ? (logicConceptFor(spokenBetween(context.transcript, from - 3, to)) ??
+        previous)
+      : logicConceptFor(context.topic);
+    previous = concept;
+    const last = out[out.length - 1];
+    if (!concept) {
+      out.push(
+        ...screenClips(signals, style, shots, {
+          from,
+          to,
+          speed: 1,
+          reason: "talking",
+        }),
+      );
+      continue;
+    }
+    if (
+      last &&
+      last.visual.type === "animation" &&
+      last.visual.concept === concept
+    ) {
+      last.to = round(to);
+      continue;
+    }
+    out.push({
+      from: round(from),
+      to: round(to),
+      speed: 1,
+      reason: "idle-talk",
+      visual: { type: "animation", concept, title: "", description: "" },
+    });
+  }
+  return out;
+}
+
 function mergeShort(list: Run[], min: number): Run[] {
   const out: Run[] = [];
   for (const run of list) {
@@ -704,8 +901,31 @@ export function removeSpans(clips: Clip[], spans: [number, number][]): Clip[] {
  * marker for `seconds` (default 6), keeping the audio. Clips it overlaps are
  * split around it.
  */
-export function applyMarkers(clips: Clip[], markers: Marker[]): Clip[] {
+export function applyMarkers(
+  clips: Clip[],
+  markers: Marker[],
+  style?: Style,
+): Clip[] {
   let out = [...clips];
+  const visual = (marker: Marker): Clip["visual"] => {
+    if (style?.library === "logic")
+      return {
+        type: "animation",
+        // Text-free set: no titles, and a reference picture when given.
+        concept:
+          marker.concept ?? logicConceptFor(marker.description) ?? "bits",
+        title: "",
+        description: "",
+        image: marker.image ?? null,
+      };
+    return {
+      type: "animation",
+      concept: marker.concept ?? conceptFor(marker.description),
+      title: marker.description.slice(0, 80),
+      description: marker.description.slice(0, 400),
+      image: marker.image ?? null,
+    };
+  };
   for (const marker of [...markers].sort((a, b) => a.at - b.at)) {
     const from = marker.at,
       to = marker.at + (marker.seconds ?? 6);
@@ -723,12 +943,7 @@ export function applyMarkers(clips: Clip[], markers: Marker[]): Clip[] {
           to: round(to),
           speed: 1,
           reason: "marker",
-          visual: {
-            type: "animation",
-            concept: conceptFor(marker.description),
-            title: marker.description.slice(0, 80),
-            description: marker.description.slice(0, 400),
-          },
+          visual: visual(marker),
         });
         placed = true;
       }
@@ -741,12 +956,7 @@ export function applyMarkers(clips: Clip[], markers: Marker[]): Clip[] {
         to: round(to),
         speed: 1,
         reason: "marker",
-        visual: {
-          type: "animation",
-          concept: conceptFor(marker.description),
-          title: marker.description.slice(0, 80),
-          description: marker.description.slice(0, 400),
-        },
+        visual: visual(marker),
       });
       next.sort((a, b) => a.from - b.from);
     }
